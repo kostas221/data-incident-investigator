@@ -1,0 +1,30 @@
+[project]
+name = "data-incident-investigator"
+version = "0.0.1"
+description = "Explains why a metric moved: source change vs pipeline change, with evidence."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # dbt v2 bundles its own DuckDB driver (storage format <= v1.4).
+    # Python DuckDB 2.x writes snapshots with storage_compatibility_version=v1.4.0 so both can read them.
+    "dbt==2.0.13",
+    "duckdb==2.0.1",
+    # DuckDB's Python client needs IANA zones on Windows (Europe/Athens).
+    "tzdata>=2026.6",
+]
+
+[project.scripts]
+dii-build = "dii.builder:main"
+dii-check = "dii.checks:main"
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.uv.build-backend]
+module-name = "dii"

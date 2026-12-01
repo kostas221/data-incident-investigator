@@ -1,0 +1,7 @@
+sources:
+  - name: shop
+    description: Orders and stores as loaded from the shop system.
+    schema: raw
+    tables:
+      - name: orders
+      - name: stores

@@ -1,0 +1,9 @@
+dii:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      # The scenario builder sets this to cases/<case_id>/snapshot.duckdb
+      path: "{{ env_var('DII_DUCKDB_PATH') }}"
+      schema: main
+      threads: 1

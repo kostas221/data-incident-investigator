@@ -1,0 +1,26 @@
+{
+  "case_id": "case_002",
+  "seed": 4202,
+  "description": "Twin B. The source itself recorded EUR 82,000 on the current day. A harmless CTE refactor was deployed to the suspect int model the same day; old and new SQL agree.",
+  "metric": "daily_net_revenue",
+  "periods": {"baseline": "2026-11-23", "current": "2026-11-30"},
+  "observed_at": "2026-12-01T07:00:00+02:00",
+  "store_count": 10,
+  "recoded_stores": null,
+  "days": [
+    {"date": "2026-11-23", "segments": [{"store_ids": [1,2,3,4,5,6,7,8,9,10], "net_cents": 10000000}]},
+    {"date": "2026-11-30", "segments": [{"store_ids": [1,2,3,4,5,6,7,8,9,10], "net_cents": 8200000}]}
+  ],
+  "source_control": true,
+  "changes": [
+    {"model": "int_orders_with_store", "after": "cte_refactor", "deployed_at": "2026-11-30T15:10:00+02:00"}
+  ],
+  "expected_alert": {"baseline_cents": 10000000, "observed_cents": 8200000},
+  "solution": {
+    "diagnosis": "source_change",
+    "causes": [{"claim_type": "source_change", "stage": "source", "amount_cents": -1800000}],
+    "unexplained_cents": 0,
+    "red_herrings": ["int_orders_with_store: cte_refactor"],
+    "notify": "business owner of the shop system (commercial reason is a separate question)"
+  }
+}
