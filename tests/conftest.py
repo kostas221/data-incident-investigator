@@ -1,0 +1,24 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from dii.builder import SPECS, build_case
+
+
+def load(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="session")
+def built(tmp_path_factory):
+    """case_001 (A), case_002 (B) and case_002 without source control totals."""
+    root = tmp_path_factory.mktemp("build")
+    cases, solutions = root / "cases", root / "solutions"
+    for spec in ("case_001.json", "case_002.json"):
+        build_case(SPECS / spec, cases_dir=cases, solutions_dir=solutions)
+    nocontrol = load(SPECS / "case_002.json") | {"case_id": "case_002_nocontrol", "source_control": False}
+    spec_path = root / "case_002_nocontrol.json"
+    spec_path.write_text(json.dumps(nocontrol), encoding="utf-8")
+    build_case(spec_path, cases_dir=cases, solutions_dir=solutions)
+    return cases, solutions
