@@ -24,6 +24,7 @@ from pathlib import Path
 
 from dii.agents.llm import DEFAULT_MODELS, PRICES, Budget, LiveAnthropicLLM, LiveOpenAILLM, ReplayLLM, Usage
 from dii.agents.single import SUBMIT_TOOL, run_single_agent, system_prompt
+from dii.agents.team import ROLES, run_team
 from dii.claims import evaluate, eur, render
 from dii.evidence import Investigation
 from dii.grading import grade, load_solution
@@ -61,11 +62,19 @@ def load_env_file(explicit: Path | None = None) -> Path | None:
 
 def save_run(out: Path, inv: Investigation, run, budget: Budget, report, ev, graded: dict | None) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    transcript = {
-        "case_id": inv.case["case_id"], "architecture": "single_agent", "llm": run.llm,
-        "prices_per_mtok": budget.usage.prices,
-        "system": system_prompt(), "tools": [*TOOL_SPECS, SUBMIT_TOOL], "calls": run.transcript,
-    }
+    if hasattr(run, "transcripts"):  # team run
+        transcript = {
+            "case_id": inv.case["case_id"], "architecture": f"team_{run.mode}", "llm": run.llm,
+            "prices_per_mtok": budget.usage.prices, "roles": run.transcripts,
+        }
+        (out / "trace.json").write_text(json.dumps(run.trace, indent=2, ensure_ascii=False, default=str),
+                                        encoding="utf-8")
+    else:
+        transcript = {
+            "case_id": inv.case["case_id"], "architecture": "single_agent", "llm": run.llm,
+            "prices_per_mtok": budget.usage.prices,
+            "system": system_prompt(), "tools": [*TOOL_SPECS, SUBMIT_TOOL], "calls": run.transcript,
+        }
     files = {
         "transcript.json": transcript,
         "run.json": run.summary(budget),
@@ -86,10 +95,14 @@ def save_run(out: Path, inv: Investigation, run, budget: Budget, report, ev, gra
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Run the single agent on one case.")
+    parser = argparse.ArgumentParser(description="Run one architecture on one case.")
     parser.add_argument("case", type=Path, help="case directory, e.g. cases/case_001")
+    parser.add_argument("--arch", default="single", choices=["single", "team", "fixed"],
+                        help="single = one agent (A); fixed = two workers, fixed questions + synthesis (B); "
+                             "team = orchestrator with dynamic assignment and one recheck round (C)")
+    parser.add_argument("--worker-timeout", type=float, default=180, help="seconds per worker task (team/fixed)")
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--live", action="store_true", help="call the Claude API (costs money)")
+    mode.add_argument("--live", action="store_true", help="call the model provider's API (costs money)")
     mode.add_argument("--replay", type=Path, help="transcript.json of an earlier run (no API key needed)")
     parser.add_argument("--provider", default="openai", choices=["openai", "openai-chat", "anthropic"],
                         help="openai = Responses API (tools + reasoning); openai-chat = Chat Completions")
@@ -144,33 +157,67 @@ def main(argv: list[str] | None = None) -> None:
     else:
         recorded = json.loads(args.replay.read_text(encoding="utf-8"))
         provider = recorded.get("llm", {}).get("provider", "anthropic")
-        llm = ReplayLLM([c["response"] for c in recorded["calls"]], provider=provider)
+        recorded_arch = {"single_agent": "single", "team_dynamic": "team", "team_fixed": "fixed"}.get(
+            recorded.get("architecture", "single_agent"))
+        if recorded_arch != args.arch:
+            raise SystemExit(f"This transcript is from --arch {recorded_arch}; replay it with that architecture.")
+        if args.arch == "single":
+            llm = ReplayLLM([c["response"] for c in recorded["calls"]], provider=provider)
+        else:
+            llm = {role: ReplayLLM([c["response"] for c in recorded["roles"][role]], provider=provider,
+                                   label=f"replay-{role}") for role in ROLES}
         prices = prices or recorded.get("prices_per_mtok")
 
     budget = Budget(max_total_tokens=args.max_total_tokens, max_cost_usd=args.max_cost_usd,
                     usage=Usage(prices=prices))
     with Investigation(args.case) as inv:
-        report, run = run_single_agent(inv, llm, budget, max_turns=args.max_turns)
+        if args.arch == "single":
+            report, run = run_single_agent(inv, llm, budget, max_turns=args.max_turns)
+        else:
+            llms = llm if isinstance(llm, dict) else {role: llm for role in ROLES}
+            report, run = run_team(inv, llms, budget, mode="dynamic" if args.arch == "team" else "fixed",
+                                   worker_timeout_s=args.worker_timeout)
         ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
         solution_path = args.solutions / f"{inv.case['case_id']}.json"
         graded = grade(ev, load_solution(args.solutions, inv.case["case_id"])) if solution_path.exists() else None
 
         if recorded is not None:
-            recorded_results = [c["tool_results"] for c in recorded["calls"]]
-            replayed_results = [c["tool_results"] for c in run.transcript]
+            if args.arch == "single":
+                recorded_results = [c["tool_results"] for c in recorded["calls"]]
+                replayed_results = [c["tool_results"] for c in run.transcript]
+            else:
+                recorded_results = {r: [c["tool_results"] for c in recorded["roles"][r]] for r in ROLES}
+                replayed_results = {r: [c["tool_results"] for c in run.transcripts[r]] for r in ROLES}
             run.stop_detail = (run.stop_detail or "") + (
                 " | replay: tool results identical to the recording" if recorded_results == replayed_results
                 else " | replay: TOOL RESULTS DIFFER from the recording")
 
         label = args.label or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + ("_replay" if args.replay else "")
-        out = args.out / inv.case["case_id"] / "single_agent" / label
+        arch_dir = {"single": "single_agent", "team": "team_dynamic", "fixed": "team_fixed"}[args.arch]
+        out = args.out / inv.case["case_id"] / arch_dir / label
         save_run(out, inv, run, budget, report, ev, graded)
 
     u = budget.usage
-    print(f"== {inv.case['case_id']}  single agent ({run.llm.get('provider')} {run.llm.get('mode')}, "
-          f"{run.llm.get('model')})")
-    print(f"   stop: {run.stop}  turns: {run.turns}  tool calls: {len(run.tool_calls)}  "
-          f"tokens: {u.total_tokens:,}  cost: " + (f"${u.cost_usd:.4f}" if not u.unpriced_calls else "unpriced"))
+    cost = f"${u.cost_usd:.4f}" if not u.unpriced_calls else "unpriced"
+    name = {"single": "single agent", "team": "team (dynamic)", "fixed": "team (fixed)"}[args.arch]
+    print(f"== {inv.case['case_id']}  {name} ({run.llm.get('provider')} {run.llm.get('mode')}, {run.llm.get('model')})")
+    if args.arch == "single":
+        print(f"   stop: {run.stop}  turns: {run.turns}  tool calls: {len(run.tool_calls)}  "
+              f"tokens: {u.total_tokens:,}  cost: {cost}")
+    else:
+        turns = "  ".join(f"{r}={len(c)}" for r, c in run.transcripts.items())
+        print(f"   stop: {run.stop}  rounds: {run.rounds}  turns: {turns}  tokens: {u.total_tokens:,}  cost: {cost}")
+        for e in run.trace:
+            extra = ""
+            if e["event"] in ("assign", "recheck"):
+                extra = "; ".join(f"{t['worker']}: {t['question']}" for t in e["tasks"])
+                if e.get("triggered_by"):
+                    extra = f"triggered by {', '.join(e['triggered_by'])} | " + extra
+            elif e["event"] == "finding":
+                extra = f"{e['finding_id']} {e['status']} evidence={len(e['evidence_ids'])}"
+            elif e["event"] == "timeout":
+                extra = f"{e['finding_id']} after {e['timeout_s']}s"
+            print(f"   [{e['round']}] {e['actor']:<12} {e['event']:<8} {extra[:160]}")
     if run.stop_detail:
         print(f"   {run.stop_detail.strip(' |')}")
     for v in ev.verdicts:

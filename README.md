@@ -16,6 +16,8 @@ uv run dii-agent cases/case_001 --live --model <μοντέλο> --price-in <$> -
 uv run pytest
 ```
 
+Η ομάδα, ένας orchestrator με data και pipeline worker σε LangGraph (αρχιτεκτονικές Β και Γ, `--arch fixed|team`), περιγράφεται στο [docs/team.md](docs/team.md).
+
 Ο single agent (αρχιτεκτονική Α) περιγράφεται στο [docs/single_agent.md](docs/single_agent.md). Χρησιμοποιεί τα ίδια εργαλεία. Υποβάλλει ισχυρισμούς χωρίς ποσά, ο κώδικας υπολογίζει τα ποσά και ο αξιολογητής κρίνει τους ισχυρισμούς. Κάθε run καταγράφεται και αναπαράγεται χωρίς API key (`--replay`).
 
 Το `dii-check` χρησιμοποιεί τα έξι εργαλεία έρευνας ([docs/tools.md](docs/tools.md)) μέσω του ντετερμινιστικού investigator ([src/dii/baseline.py](src/dii/baseline.py)). Κάθε παρατήρηση του καταγράφεται με `evidence_id`. Από τις παρατηρήσεις γράφει ισχυρισμούς, τους περνά από τον αξιολογητή ([src/dii/claims.py](src/dii/claims.py)) και παράγει την πρόζα μόνο από όσους έγιναν δεκτοί. Τι θεωρείται επαρκής απόδειξη περιγράφεται στο [docs/evidence_rules.md](docs/evidence_rules.md).
