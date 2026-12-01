@@ -37,6 +37,16 @@ def investigate(inv: Investigation) -> Report:
                 compatible_explanations=["source_change", "load_loss"],
             ))
 
+    from dii.evidence import JOINS
+
+    for model in JOINS:  # fan-out needs no deployment: it can come from the data (a dimension row twice)
+        joins = tb.inspect_join(model)
+        if joins["status"] == "ok":
+            o = joins["observation"]
+            dup = o[cur]["duplicated_cents"] - o[base]["duplicated_cents"]
+            if dup:
+                claims.append(Claim("join_duplication", model, dup, joins["evidence_ids"]))
+
     for model in inv.deployed_models:
         tb.get_lineage_and_runs(model)
         diff = tb.get_model_diff(model)

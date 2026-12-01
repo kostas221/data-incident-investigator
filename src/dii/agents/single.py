@@ -66,6 +66,8 @@ pipeline_join_change   a model name             EITHER get_model_diff showing on
                                                 PLUS compare_model_versions for both periods,
                                                 OR inspect_join for both periods showing the dropped rows
                                                 would be kept by another candidate key
+join_duplication       a model name             inspect_join for both periods: rows the JOIN multiplied
+                                                (duplicated_cents); amount = change in duplicated value
 insufficient_evidence  "loaded"                 check_source_totals where the control total is missing;
                                                 set missing_observation to the exact name the tool reported
                                                 in `missing`, and list at least two compatible_explanations

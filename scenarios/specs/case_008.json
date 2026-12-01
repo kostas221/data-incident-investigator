@@ -1,0 +1,124 @@
+{
+  "case_id": "case_008",
+  "split": "dev",
+  "family": "three_causes",
+  "seed": 4808,
+  "description": "Three causes at once: the source fell EUR 4,000 (to EUR 96,000), EUR 3,000 of current-day orders arrived after the alert, and the JOIN key change drops the EUR 14,000 of re-coded stores 8-10. Dashboard: EUR 79,000. Red herring: a new order_count column in fct_daily_revenue.",
+  "metric": "daily_net_revenue",
+  "periods": {
+    "baseline": "2026-11-23",
+    "current": "2026-11-30"
+  },
+  "observed_at": "2026-12-01T07:00:00+02:00",
+  "source_control": true,
+  "store_count": 10,
+  "recoded_stores": {
+    "store_ids": [
+      8,
+      9,
+      10
+    ],
+    "effective_date": "2026-11-28"
+  },
+  "days": [
+    {
+      "date": "2026-11-23",
+      "segments": [
+        {
+          "store_ids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "net_cents": 10000000
+        }
+      ]
+    },
+    {
+      "date": "2026-11-30",
+      "segments": [
+        {
+          "store_ids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "net_cents": 7900000
+        },
+        {
+          "store_ids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "net_cents": 300000,
+          "loaded_late_hours": 6
+        },
+        {
+          "store_ids": [
+            8,
+            9,
+            10
+          ],
+          "net_cents": 1400000
+        }
+      ]
+    }
+  ],
+  "changes": [
+    {
+      "model": "int_orders_with_store",
+      "after": "store_code_key",
+      "deployed_at": "2026-11-30T15:10:00+02:00"
+    },
+    {
+      "model": "fct_daily_revenue",
+      "after": "add_order_count",
+      "deployed_at": "2026-11-30T16:45:00+02:00"
+    }
+  ],
+  "expected_alert": {
+    "baseline_cents": 10000000,
+    "observed_cents": 7900000
+  },
+  "solution": {
+    "diagnosis": "source_change+load_loss+pipeline_join_change",
+    "causes": [
+      {
+        "claim_type": "source_change",
+        "stage": "source",
+        "amount_cents": -400000
+      },
+      {
+        "claim_type": "load_loss",
+        "stage": "loaded",
+        "amount_cents": -300000
+      },
+      {
+        "claim_type": "pipeline_join_change",
+        "stage": "int_orders_with_store",
+        "amount_cents": -1400000
+      }
+    ],
+    "unexplained_cents": 0,
+    "red_herrings": [
+      "fct_daily_revenue: add_order_count"
+    ],
+    "notify": "analytics engineering (EUR 14,000), ingestion (EUR 3,000), business (EUR 4,000 in the source)"
+  }
+}

@@ -60,6 +60,54 @@ def load_env_file(explicit: Path | None = None) -> Path | None:
     return None
 
 
+def add_model_args(parser: argparse.ArgumentParser) -> None:
+    """Model, price and budget options shared by dii-agent and dii-eval."""
+    parser.add_argument("--provider", default="openai", choices=["openai", "openai-chat", "anthropic"],
+                        help="openai = Responses API (tools + reasoning); openai-chat = Chat Completions")
+    parser.add_argument("--model", help="required for openai; anthropic default: " + DEFAULT_MODELS["anthropic"])
+    parser.add_argument("--effort", help="anthropic: low..max (default high); openai: reasoning_effort for "
+                                         "reasoning models (default: not sent)")
+    parser.add_argument("--price-in", type=float, help="USD per million input tokens")
+    parser.add_argument("--price-out", type=float, help="USD per million output tokens")
+    parser.add_argument("--price-cached", type=float, help="USD per million cached input tokens "
+                                                           "(default: same as --price-in, a safe upper bound)")
+    parser.add_argument("--price-cache-write", type=float, help="USD per million input tokens written to the "
+                                                                "cache (default: same as --price-in)")
+    parser.add_argument("--max-total-tokens", type=int, default=150_000, help="per run, all agents together")
+    parser.add_argument("--max-cost-usd", type=float, default=1.00, help="per run, all agents together")
+    parser.add_argument("--env-file", type=Path, help="file with API keys (default: search for .env)")
+
+
+def prices_from_args(args) -> dict | None:
+    if args.price_in is None and args.price_out is None:
+        return None
+    if args.price_in is None or args.price_out is None:
+        raise SystemExit("Give both --price-in and --price-out.")
+    return {"input": args.price_in, "output": args.price_out,
+            "cached": args.price_cached if args.price_cached is not None else args.price_in,
+            "cache_write": args.price_cache_write if args.price_cache_write is not None else args.price_in}
+
+
+def build_live_llm(args, prices: dict | None):
+    env_path = load_env_file(args.env_file)
+    if env_path:
+        print(f"   keys read from {env_path}")
+    model = args.model or DEFAULT_MODELS[args.provider]
+    if model is None:
+        raise SystemExit(f"Give --model for provider {args.provider}.")
+    key_vars = {"openai": ["OPENAI_API_KEY"], "openai-chat": ["OPENAI_API_KEY"],
+                "anthropic": ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]}
+    if not any(os.environ.get(v) for v in key_vars[args.provider]):
+        raise SystemExit(f"Set {key_vars[args.provider][0]} for a live run, or use --replay <transcript.json>.")
+    if prices is None and model not in PRICES:
+        raise SystemExit(f"No built-in prices for {model}: give --price-in and --price-out (USD per "
+                         "million tokens, from the provider's pricing page) so the cost limit can be enforced.")
+    if args.provider in ("openai", "openai-chat"):
+        return LiveOpenAILLM(model=model, api="responses" if args.provider == "openai" else "chat",
+                             reasoning_effort=args.effort)
+    return LiveAnthropicLLM(model=model, effort=args.effort or "high")
+
+
 def save_run(out: Path, inv: Investigation, run, budget: Budget, report, ev, graded: dict | None) -> None:
     out.mkdir(parents=True, exist_ok=True)
     if hasattr(run, "transcripts"):  # team run
@@ -104,56 +152,19 @@ def main(argv: list[str] | None = None) -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--live", action="store_true", help="call the model provider's API (costs money)")
     mode.add_argument("--replay", type=Path, help="transcript.json of an earlier run (no API key needed)")
-    parser.add_argument("--provider", default="openai", choices=["openai", "openai-chat", "anthropic"],
-                        help="openai = Responses API (tools + reasoning); openai-chat = Chat Completions")
-    parser.add_argument("--model", help="required for openai; anthropic default: " + DEFAULT_MODELS["anthropic"])
-    parser.add_argument("--effort", help="anthropic: low..max (default high); openai: reasoning_effort for "
-                                         "reasoning models (default: not sent)")
-    parser.add_argument("--price-in", type=float, help="USD per million input tokens")
-    parser.add_argument("--price-out", type=float, help="USD per million output tokens")
-    parser.add_argument("--price-cached", type=float, help="USD per million cached input tokens "
-                                                           "(default: same as --price-in, a safe upper bound)")
-    parser.add_argument("--price-cache-write", type=float, help="USD per million input tokens written to the "
-                                                                "cache (default: same as --price-in)")
-    parser.add_argument("--max-total-tokens", type=int, default=150_000)
-    parser.add_argument("--max-cost-usd", type=float, default=1.00)
+    add_model_args(parser)
     parser.add_argument("--max-turns", type=int, default=25)
     parser.add_argument("--out", type=Path, default=Path("runs"))
     parser.add_argument("--label", help="run directory name (default: UTC timestamp)")
     parser.add_argument("--solutions", type=Path, default=Path("solutions"), help="for grading only")
-    parser.add_argument("--env-file", type=Path, help="file with API keys (default: search for .env)")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
 
-    prices = None
-    if args.price_in is not None or args.price_out is not None:
-        if args.price_in is None or args.price_out is None:
-            raise SystemExit("Give both --price-in and --price-out.")
-        prices = {"input": args.price_in, "output": args.price_out,
-                  "cached": args.price_cached if args.price_cached is not None else args.price_in,
-                  "cache_write": args.price_cache_write if args.price_cache_write is not None else args.price_in}
-
+    prices = prices_from_args(args)
     recorded = None
     if args.live:
-        env_path = load_env_file(args.env_file)
-        if env_path:
-            print(f"   keys read from {env_path}")
-        model = args.model or DEFAULT_MODELS[args.provider]
-        if model is None:
-            raise SystemExit(f"Give --model for provider {args.provider}.")
-        key_vars = {"openai": ["OPENAI_API_KEY"], "openai-chat": ["OPENAI_API_KEY"],
-                    "anthropic": ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]}
-        if not any(os.environ.get(v) for v in key_vars[args.provider]):
-            raise SystemExit(f"Set {key_vars[args.provider][0]} for a live run, or use --replay <transcript.json>.")
-        if prices is None and model not in PRICES:
-            raise SystemExit(f"No built-in prices for {model}: give --price-in and --price-out (USD per "
-                             "million tokens, from the provider's pricing page) so the cost limit can be enforced.")
-        if args.provider in ("openai", "openai-chat"):
-            llm = LiveOpenAILLM(model=model, api="responses" if args.provider == "openai" else "chat",
-                                reasoning_effort=args.effort)
-        else:
-            llm = LiveAnthropicLLM(model=model, effort=args.effort or "high")
+        llm = build_live_llm(args, prices)
     else:
         recorded = json.loads(args.replay.read_text(encoding="utf-8"))
         provider = recorded.get("llm", {}).get("provider", "anthropic")

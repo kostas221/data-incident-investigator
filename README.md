@@ -16,6 +16,8 @@ uv run dii-agent cases/case_001 --live --model <μοντέλο> --price-in <$> -
 uv run pytest
 ```
 
+Η σύγκριση των τριών αρχιτεκτονικών (`dii-eval`: run, replay, freeze) και ο διαχωρισμός ανάπτυξης/αξιολόγησης περιγράφονται στο [docs/eval_protocol.md](docs/eval_protocol.md).
+
 Η ομάδα, ένας orchestrator με data και pipeline worker σε LangGraph (αρχιτεκτονικές Β και Γ, `--arch fixed|team`), περιγράφεται στο [docs/team.md](docs/team.md).
 
 Ο single agent (αρχιτεκτονική Α) περιγράφεται στο [docs/single_agent.md](docs/single_agent.md). Χρησιμοποιεί τα ίδια εργαλεία. Υποβάλλει ισχυρισμούς χωρίς ποσά, ο κώδικας υπολογίζει τα ποσά και ο αξιολογητής κρίνει τους ισχυρισμούς. Κάθε run καταγράφεται και αναπαράγεται χωρίς API key (`--replay`).

@@ -1,0 +1,93 @@
+{
+  "case_id": "case_007",
+  "split": "dev",
+  "family": "join_fanout",
+  "seed": 4707,
+  "description": "The dashboard went UP: store 11 opened on 2026-11-28 and was registered twice in the stores dimension, so the JOIN doubles its EUR 5,000 of orders. The source total is unchanged (EUR 100,000). Red herring: a new order_count column in fct_daily_revenue.",
+  "metric": "daily_net_revenue",
+  "periods": {
+    "baseline": "2026-11-23",
+    "current": "2026-11-30"
+  },
+  "observed_at": "2026-12-01T07:00:00+02:00",
+  "source_control": true,
+  "store_count": 11,
+  "recoded_stores": null,
+  "duplicate_store_rows": [
+    11
+  ],
+  "days": [
+    {
+      "date": "2026-11-23",
+      "segments": [
+        {
+          "store_ids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "net_cents": 10000000
+        }
+      ]
+    },
+    {
+      "date": "2026-11-30",
+      "segments": [
+        {
+          "store_ids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "net_cents": 9500000
+        },
+        {
+          "store_ids": [
+            11
+          ],
+          "net_cents": 500000
+        }
+      ]
+    }
+  ],
+  "changes": [
+    {
+      "model": "fct_daily_revenue",
+      "after": "add_order_count",
+      "deployed_at": "2026-11-30T16:45:00+02:00"
+    }
+  ],
+  "expected_alert": {
+    "baseline_cents": 10000000,
+    "observed_cents": 10500000
+  },
+  "solution": {
+    "diagnosis": "join_duplication",
+    "causes": [
+      {
+        "claim_type": "join_duplication",
+        "stage": "int_orders_with_store",
+        "amount_cents": 500000
+      }
+    ],
+    "unexplained_cents": 0,
+    "red_herrings": [
+      "fct_daily_revenue: add_order_count"
+    ],
+    "notify": "owner of the stores dimension (store 11 registered twice)"
+  }
+}
