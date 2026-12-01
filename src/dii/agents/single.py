@@ -71,6 +71,9 @@ insufficient_evidence  "loaded"                 check_source_totals where the co
                                                 in `missing`, and list at least two compatible_explanations
                                                 (e.g. "source_change", "load_loss")
 
+Claim only causes that explain a non-zero part of the change. A cause you checked and ruled out
+(for example: source and load agree, so there is no load loss) is not a claim: say so in `notes`.
+A claim that explains 0 is rejected.
 Each stage may be explained by at most one claim. The part of the alert that no accepted claim
 explains is reported as unexplained; that is an acceptable outcome when the evidence is missing.
 A deployment on the same day is not a cause by itself: only a difference on the same data is.
