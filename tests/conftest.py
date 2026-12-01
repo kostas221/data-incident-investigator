@@ -12,10 +12,10 @@ def load(path: Path) -> dict:
 
 @pytest.fixture(scope="session")
 def built(tmp_path_factory):
-    """case_001 (A), case_002 (B) and case_002 without source control totals."""
+    """case_001 (A), case_002 (B), case_003 (B without control) and an ad-hoc copy of B without control."""
     root = tmp_path_factory.mktemp("build")
     cases, solutions = root / "cases", root / "solutions"
-    for spec in ("case_001.json", "case_002.json"):
+    for spec in ("case_001.json", "case_002.json", "case_003.json"):
         build_case(SPECS / spec, cases_dir=cases, solutions_dir=solutions)
     nocontrol = load(SPECS / "case_002.json") | {"case_id": "case_002_nocontrol", "source_control": False}
     spec_path = root / "case_002_nocontrol.json"

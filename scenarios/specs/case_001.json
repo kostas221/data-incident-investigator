@@ -22,7 +22,7 @@
   "expected_alert": {"baseline_cents": 10000000, "observed_cents": 8200000},
   "solution": {
     "diagnosis": "pipeline_join_change",
-    "causes": [{"claim_type": "pipeline_change", "stage": "int_orders_with_store", "amount_cents": -1800000}],
+    "causes": [{"claim_type": "pipeline_join_change", "stage": "int_orders_with_store", "amount_cents": -1800000}],
     "unexplained_cents": 0,
     "red_herrings": ["fct_daily_revenue: add_order_count"],
     "notify": "data/analytics engineering (owner of int_orders_with_store)"

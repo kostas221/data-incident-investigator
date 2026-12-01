@@ -1,0 +1,246 @@
+"""Architecture A: one agent with every tool, the metric definition and the report contract.
+
+The agent decides what to investigate. It submits claims (type, stage, evidence_ids) once, through
+`submit_report`. It never states amounts: the evaluator computes them from the cited evidence and
+rejects claims the evidence does not support.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dii.agents.llm import Budget, BudgetExhausted
+from dii.claims import CLAIM_TYPES, Claim, Report
+from dii.evidence import STAGES, Investigation
+from dii.tools import TOOL_SPECS, Toolbox
+
+ROOT = Path(__file__).resolve().parents[3]
+
+SUBMIT_TOOL = {
+    "name": "submit_report",
+    "description": "Submit your final report, exactly once. Each claim names its type, the stage it is "
+                   "about and the evidence_ids that prove it. Do not include amounts: the code computes "
+                   "them from the cited evidence and rejects claims the evidence does not support. "
+                   "Submitting ends the investigation.",
+    "input_schema": {
+        "type": "object",
+        "required": ["claims"],
+        "properties": {
+            "claims": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["claim_type", "stage", "evidence_ids"],
+                    "properties": {
+                        "claim_type": {"type": "string", "enum": sorted(CLAIM_TYPES)},
+                        "stage": {"type": "string"},
+                        "evidence_ids": {"type": "array", "items": {"type": "string"}},
+                        "missing_observation": {"type": "string"},
+                        "compatible_explanations": {"type": "array", "items": {"type": "string"}},
+                    },
+                },
+            },
+            "notes": {"type": "string", "description": "Open questions for the engineer, if any."},
+        },
+    },
+}
+
+CONTRACT = """\
+# Report contract
+
+Submit claims with `submit_report`. Every claim cites evidence_ids returned by your tool calls.
+Evidence must be about this case, the claimed stage, and both alert periods (baseline and current).
+A claim the evidence does not support is rejected; rejected claims explain nothing.
+
+claim_type             stage                    evidence that proves it
+source_change          "source"                 check_source_totals for both periods: control total equals
+                                                loaded in each period; amount = change in the control total
+load_loss              "loaded"                 check_source_totals for both periods; amount = change in
+                                                (control - loaded)
+pipeline_change        a model name             compare_model_versions on that model for both periods:
+                                                before vs after SQL on the same data differ
+pipeline_join_change   a model name             EITHER get_model_diff showing only the join condition changed
+                                                PLUS compare_model_versions for both periods,
+                                                OR inspect_join for both periods showing the dropped rows
+                                                would be kept by another candidate key
+insufficient_evidence  "loaded"                 check_source_totals where the control total is missing;
+                                                set missing_observation to the exact name the tool reported
+                                                in `missing`, and list at least two compatible_explanations
+                                                (e.g. "source_change", "load_loss")
+
+Each stage may be explained by at most one claim. The part of the alert that no accepted claim
+explains is reported as unexplained; that is an acceptable outcome when the evidence is missing.
+A deployment on the same day is not a cause by itself: only a difference on the same data is.
+Do not state amounts; the code computes them.
+"""
+
+
+def system_prompt() -> str:
+    metric = (ROOT / "docs" / "metric_definition.md").read_text(encoding="utf-8")
+    stages = ", ".join(STAGES)
+    return (
+        "You are a data incident investigator for an analytics engineering team. An alert says a metric "
+        "moved. Find out how much of the change comes from the source, from loading, and from the "
+        "pipeline, and what remains unexplained. Use the tools to observe; every tool call returns "
+        "evidence_ids. A status of no_data means the observation does not exist (see `missing`); a "
+        "status of error means it failed to run. Neither is a measured zero.\n\n"
+        f"Pipeline stages, in lineage order: {stages}. Models can be inspected by name.\n\n"
+        f"{metric}\n\n{CONTRACT}"
+    )
+
+
+def alert_message(case: dict) -> str:
+    alert = case["alert"]
+    payload = {
+        "case_id": case["case_id"],
+        "alert": alert,
+        "observed_at": case["observed_at"],
+        "deployments_since_baseline": [
+            {"model": d["model"], "deployed_at": d["deployed_at"]} for d in case["deployments"]
+        ],
+    }
+    return (
+        "Investigate this alert and submit your report with submit_report.\n\n"
+        + json.dumps(payload, indent=2)
+    )
+
+
+@dataclass
+class AgentRun:
+    case_id: str
+    llm: dict
+    stop: str = "running"  # submitted | budget_exhausted | max_turns | no_submission | refusal | max_tokens | api_error
+    stop_detail: str | None = None
+    turns: int = 0
+    tool_calls: list[dict] = field(default_factory=list)
+    submitted_claims: list[dict] | None = None
+    notes: str | None = None
+    transcript: list[dict] = field(default_factory=list)  # [{"response": ..., "tool_results": [...]}]
+
+    def summary(self, budget: Budget) -> dict:
+        return {
+            "case_id": self.case_id, "architecture": "single_agent", "llm": self.llm, "stop": self.stop,
+            "stop_detail": self.stop_detail, "turns": self.turns, "tool_calls": self.tool_calls,
+            "submitted_claims": self.submitted_claims, "notes": self.notes,
+            "usage": budget.usage.to_json(),
+            "budget": {"max_total_tokens": budget.max_total_tokens, "max_cost_usd": budget.max_cost_usd},
+        }
+
+
+def _parse_claims(payload: dict) -> list[Claim]:
+    claims = payload.get("claims")
+    if not isinstance(claims, list):
+        raise ValueError("`claims` must be a list")
+    out = []
+    for i, c in enumerate(claims):
+        if not isinstance(c, dict):
+            raise ValueError(f"claim {i} is not an object")
+        if c.get("claim_type") not in CLAIM_TYPES:
+            raise ValueError(f"claim {i}: claim_type must be one of {sorted(CLAIM_TYPES)}")
+        if not isinstance(c.get("stage"), str) or not isinstance(c.get("evidence_ids"), list):
+            raise ValueError(f"claim {i}: stage (string) and evidence_ids (list) are required")
+        if "amount_cents" in c:
+            raise ValueError(f"claim {i}: do not include amounts; the code computes them")
+        out.append(Claim(
+            claim_type=c["claim_type"], stage=c["stage"], amount_cents=None,
+            evidence_ids=[str(e) for e in c["evidence_ids"]],
+            missing_observation=c.get("missing_observation"),
+            compatible_explanations=list(c.get("compatible_explanations") or []),
+        ))
+    return out
+
+
+def _result(tool_use_id: str, content, is_error: bool = False) -> dict:
+    text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, default=str)
+    block = {"type": "tool_result", "tool_use_id": tool_use_id, "content": text}
+    if is_error:
+        block["is_error"] = True
+    return block
+
+
+def run_single_agent(inv: Investigation, llm, budget: Budget, max_turns: int = 25) -> tuple[Report, AgentRun]:
+    toolbox = Toolbox(inv)
+    tools = [*TOOL_SPECS, SUBMIT_TOOL]
+    system = system_prompt()
+    messages: list[dict] = [{"role": "user", "content": alert_message(inv.case)}]
+    run = AgentRun(case_id=inv.case["case_id"], llm=llm.describe())
+    claims: list[Claim] = []
+    nudged = False
+
+    import anthropic  # only for its exception types; replay never raises them
+
+    while True:
+        if run.turns >= max_turns:
+            run.stop = "max_turns"
+            break
+        try:
+            budget.check()
+            response = llm.create(system=system, tools=tools, messages=messages)
+        except BudgetExhausted as e:
+            run.stop, run.stop_detail = "budget_exhausted", str(e)
+            break
+        except anthropic.APIError as e:
+            run.stop, run.stop_detail = "api_error", f"{type(e).__name__}: {e}"
+            break
+        run.turns += 1
+        budget.usage.add(response)
+        record = {"response": response, "tool_results": []}
+        run.transcript.append(record)
+
+        stop_reason = response.get("stop_reason")
+        if stop_reason in ("refusal", "max_tokens"):
+            run.stop, run.stop_detail = stop_reason, json.dumps(response.get("stop_details"))
+            break
+        content = response.get("content", [])
+        messages.append({"role": "assistant", "content": content})
+        tool_uses = [b for b in content if b.get("type") == "tool_use"]
+
+        if not tool_uses:
+            if nudged:
+                run.stop = "no_submission"
+                break
+            nudged = True
+            messages.append({"role": "user", "content": "You have not submitted a report. Call submit_report "
+                             "now with the claims your evidence supports (an empty list is allowed)."})
+            continue
+
+        results, submitted = [], False
+        for tu in tool_uses:
+            name, args = tu.get("name"), tu.get("input") or {}
+            if name == SUBMIT_TOOL["name"]:
+                if submitted or run.submitted_claims is not None:
+                    results.append(_result(tu["id"], "A report was already submitted.", is_error=True))
+                    continue
+                try:
+                    claims = _parse_claims(args)
+                except ValueError as e:
+                    results.append(_result(tu["id"], f"Invalid report: {e}. Fix it and call submit_report again.",
+                                           is_error=True))
+                    continue
+                run.submitted_claims, run.notes, submitted = args.get("claims"), args.get("notes"), True
+                results.append(_result(tu["id"], "Report received. The investigation is closed."))
+                continue
+            try:
+                out = toolbox.call(name, args)
+            except TypeError as e:
+                results.append(_result(tu["id"], f"Invalid arguments for {name}: {e}", is_error=True))
+                run.tool_calls.append({"tool": name, "input": args, "status": "invalid_arguments"})
+                continue
+            run.tool_calls.append({"tool": name, "input": args, "status": out["status"],
+                                   "evidence_ids": out["evidence_ids"]})
+            results.append(_result(tu["id"], out, is_error=out["status"] == "error"))
+        record["tool_results"] = results
+        messages.append({"role": "user", "content": results})
+        if submitted:
+            run.stop = "submitted"
+            break
+
+    alert = inv.case["alert"]
+    report = Report(
+        case_id=inv.case["case_id"], run_id=inv.run_id, snapshot_sha256=inv.snapshot_sha256,
+        metric=inv.metric, periods={"baseline": alert["baseline_period"], "current": alert["current_period"]},
+        delta_cents=alert["delta_cents"], claims=claims,
+    )
+    return report, run
