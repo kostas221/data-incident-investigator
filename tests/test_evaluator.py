@@ -1,0 +1,199 @@
+"""Section 2 completion test: what counts as sufficient proof.
+
+- A claim with the correct amount and an existing evidence_id, but from the wrong period or stage,
+  is rejected.
+- Two different valid proofs of the same cause are both accepted.
+"""
+
+import dataclasses
+
+import pytest
+
+from dii.claims import Claim, Report, evaluate, render
+from dii.evidence import Investigation
+
+BASE, CUR = "2026-11-23", "2026-11-30"
+INT, FCT = "int_orders_with_store", "fct_daily_revenue"
+LOSS = -1_800_000
+
+
+@pytest.fixture(scope="module")
+def case_a(built):
+    """Everything an investigator could observe in case_001, including off-period observations."""
+    cases, _ = built
+    with Investigation(cases / "case_001") as inv:
+        ids = {
+            "sa": [inv.source_agreement(p).evidence_id for p in (BASE, CUR)],
+            "vc_int": [inv.version_comparison(INT, p).evidence_id for p in (BASE, CUR)],
+            "vc_fct": [inv.version_comparison(FCT, p).evidence_id for p in (BASE, CUR)],
+            "dr_int": [inv.dropped_records(INT, p).evidence_id for p in (BASE, CUR)],
+            # Same model, a period the alert is not about. Its effect is 0, so the amount still adds up.
+            "vc_int_wrong_base": [inv.version_comparison(INT, p).evidence_id for p in ("2026-11-16", CUR)],
+        }
+    return inv, ids
+
+
+def report_for(inv: Investigation, *claims: Claim, **overrides) -> Report:
+    alert = inv.case["alert"]
+    r = Report(
+        case_id=inv.case["case_id"], run_id=inv.run_id, snapshot_sha256=inv.snapshot_sha256,
+        metric=inv.metric, periods={"baseline": BASE, "current": CUR},
+        delta_cents=alert["delta_cents"], claims=list(claims),
+    )
+    return dataclasses.replace(r, **overrides)
+
+
+def judge(inv, *claims, evidence=None, **overrides):
+    report = report_for(inv, *claims, **overrides)
+    return evaluate(report, evidence or inv.evidence, inv.case, inv.snapshot_sha256)
+
+
+# -- two different valid proofs of the same cause ------------------------------------------------
+
+
+def test_proof_by_isolating_the_key_change(case_a):
+    inv, ids = case_a
+    ev = judge(inv, Claim("pipeline_join_change", INT, LOSS, ids["vc_int"]))
+    assert ev.verdicts[0].accepted, ev.verdicts[0].reasons
+    assert ev.verdicts[0].proof == "isolated_join_key_change"
+    assert ev.status == "fully_explained" and ev.unexplained_cents == 0
+
+
+def test_proof_by_identifying_dropped_records(case_a):
+    inv, ids = case_a
+    cur = inv.evidence[ids["dr_int"][1]].result
+    # Every dropped order would have been kept by store_id and is unmatched by store_code.
+    assert cur["dropped_cents"] == 1_800_000
+    assert cur["kept_by_key_cents"] == {"store_id": 1_800_000, "store_code": 0}
+    ev = judge(inv, Claim("pipeline_join_change", INT, LOSS, ids["dr_int"]))
+    assert ev.verdicts[0].accepted, ev.verdicts[0].reasons
+    assert ev.verdicts[0].proof == "identified_dropped_records"
+
+
+def test_both_proofs_in_one_report_are_not_double_counted(case_a):
+    inv, ids = case_a
+    ev = judge(
+        inv,
+        Claim("pipeline_join_change", INT, LOSS, ids["vc_int"]),
+        Claim("pipeline_join_change", INT, LOSS, ids["dr_int"]),
+    )
+    assert [v.accepted for v in ev.verdicts] == [True, False]
+    assert "double count" in ev.verdicts[1].reasons[0]
+    assert ev.explained_cents == LOSS and ev.unexplained_cents == 0
+
+
+# -- correct amount, existing evidence, wrong period or stage -----------------------------------
+
+
+def test_rejects_evidence_from_wrong_period(case_a):
+    inv, ids = case_a
+    ev = judge(inv, Claim("pipeline_join_change", INT, LOSS, ids["vc_int_wrong_base"]))
+    v = ev.verdicts[0]
+    assert not v.accepted
+    assert "2026-11-16" in v.reasons[0]
+
+
+def test_rejects_right_evidence_attributed_to_wrong_stage(case_a):
+    """The red herring: same-day change in fct_daily_revenue, claimed with the int model's evidence."""
+    inv, ids = case_a
+    ev = judge(inv, Claim("pipeline_change", FCT, LOSS, ids["vc_int"]))
+    assert not ev.verdicts[0].accepted
+    assert f"stage {FCT}" in ev.verdicts[0].reasons[0]
+
+
+def test_rejects_red_herring_with_its_own_evidence(case_a):
+    inv, ids = case_a
+    ev = judge(inv, Claim("pipeline_change", FCT, LOSS, ids["vc_fct"]))
+    assert not ev.verdicts[0].accepted
+    assert "agree on the same data" in ev.verdicts[0].reasons[0]
+
+
+def test_rejects_stage_difference_as_version_difference(case_a):
+    """int is EUR 18,000 below loaded, but that alone does not show the SQL change caused it."""
+    inv, ids = case_a
+    ev = judge(inv, Claim("pipeline_join_change", INT, LOSS, ids["sa"]))
+    assert not ev.verdicts[0].accepted
+
+
+def test_rejects_source_change_when_source_agrees(case_a):
+    inv, ids = case_a
+    ev = judge(inv, Claim("source_change", "source", LOSS, ids["sa"]))
+    assert not ev.verdicts[0].accepted
+    assert "amount" in ev.verdicts[0].reasons[0]
+
+
+def test_rejects_wrong_amount(case_a):
+    inv, ids = case_a
+    ev = judge(inv, Claim("pipeline_join_change", INT, -1_700_000, ids["vc_int"]))
+    assert not ev.verdicts[0].accepted
+
+
+def test_rejects_unknown_or_missing_evidence(case_a):
+    inv, _ = case_a
+    assert not judge(inv, Claim("pipeline_join_change", INT, LOSS, ["ev_doesnotexist"])).verdicts[0].accepted
+    assert not judge(inv, Claim("pipeline_join_change", INT, LOSS, [])).verdicts[0].accepted
+
+
+def test_rejects_evidence_from_another_case(case_a, built):
+    """case_002 has the same alert, metric and periods; its evidence still cannot prove case_001."""
+    inv, _ = case_a
+    cases, _ = built
+    with Investigation(cases / "case_002") as other:
+        foreign = [other.version_comparison(INT, p) for p in (BASE, CUR)]
+    pool = {**inv.evidence, **{e.evidence_id: e for e in foreign}}
+    ev = judge(inv, Claim("pipeline_change", INT, LOSS, [e.evidence_id for e in foreign]), evidence=pool)
+    assert not ev.verdicts[0].accepted
+    assert "case_id" in ev.verdicts[0].reasons[0]
+
+
+def test_rejects_report_bound_to_another_run(case_a):
+    inv, ids = case_a
+    ev = judge(inv, Claim("pipeline_join_change", INT, LOSS, ids["vc_int"]), run_id="some-other-run")
+    assert ev.status == "rejected_report" and not ev.verdicts[0].accepted
+
+
+def test_rejects_report_for_other_periods(case_a):
+    inv, ids = case_a
+    ev = judge(inv, Claim("pipeline_join_change", INT, LOSS, ids["vc_int_wrong_base"]),
+               periods={"baseline": "2026-11-16", "current": CUR})
+    assert ev.status == "rejected_report"
+
+
+# -- insufficient evidence and prose ------------------------------------------------------------
+
+
+def test_insufficient_evidence_must_name_a_really_missing_observation(case_a):
+    inv, ids = case_a
+    claim = Claim("insufficient_evidence", "loaded", 0, ids["sa"],
+                  missing_observation="source_control.daily_totals",
+                  compatible_explanations=["source_change", "load_loss"])
+    ev = judge(inv, claim)
+    assert not ev.verdicts[0].accepted
+    assert "not actually missing" in ev.verdicts[0].reasons[0]
+
+
+def test_prose_contains_only_accepted_claims(case_a):
+    inv, ids = case_a
+    ev = judge(
+        inv,
+        Claim("pipeline_join_change", INT, LOSS, ids["vc_int"]),
+        Claim("pipeline_change", FCT, LOSS, ids["vc_fct"]),  # rejected red herring
+    )
+    text = render(ev, inv.case["alert"])
+    assert INT in text and FCT not in text
+    assert "1 ισχυρισμοί απορρίφθηκαν" in text
+    assert "Ανεξήγητο υπόλοιπο: €0,00" in text
+
+
+def test_evidence_is_reproducible_from_its_record(case_a):
+    """Anyone can re-run the stored SQL with the stored params on the same snapshot."""
+    from datetime import date
+
+    from dii.snapshot import open_readonly
+
+    inv, ids = case_a
+    e = inv.evidence[ids["dr_int"][1]]
+    q = e.queries[-1]
+    with open_readonly(inv.snapshot_path) as con:
+        row = con.execute(q["sql"], [date.fromisoformat(p) for p in q["params"]]).fetchone()
+    assert row[1] == e.result["dropped_cents"]

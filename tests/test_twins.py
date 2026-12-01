@@ -1,27 +1,21 @@
-"""First-commit acceptance: two identical alerts, two different decisions."""
-
-import json
-from pathlib import Path
+"""First commit: two identical alerts, two different decisions, from the two SQL checks."""
 
 import duckdb
 import pytest
 
-from dii.builder import SPECS, build_case
-from dii.checks import attribute
+from conftest import load
+from dii.baseline import investigate_case
+from dii.claims import evaluate
 from dii.snapshot import open_readonly
 
 
-@pytest.fixture(scope="session")
-def built(tmp_path_factory):
-    root = tmp_path_factory.mktemp("build")
-    cases, solutions = root / "cases", root / "solutions"
-    for spec in ("case_001.json", "case_002.json"):
-        build_case(SPECS / spec, cases_dir=cases, solutions_dir=solutions)
-    return cases, solutions
+def run(case_dir):
+    report, evidence, case, sha = investigate_case(case_dir)
+    return report, evidence, evaluate(report, evidence, case, sha)
 
 
-def load(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+def by_kind(evidence, kind, stage=None):
+    return {e.period: e.result for e in evidence.values() if e.kind == kind and (stage is None or e.stage == stage)}
 
 
 def test_twin_alerts_are_identical(built):
@@ -48,40 +42,42 @@ def test_case_dir_does_not_contain_solution(built):
 
 def test_case_a_is_pipeline_join_change(built):
     cases, solutions = built
-    r = attribute(cases / "case_001")
-    cur = r["periods"]["2026-11-30"]
+    report, evidence, ev = run(cases / "case_001")
+    cur = by_kind(evidence, "source_agreement")["2026-11-30"]
     # 1) Source agrees with load: the money is not missing before the pipeline.
     assert cur["control_cents"] == cur["stages"]["loaded"] == 10_000_000
-    # 2) Same data, old key recovers EUR 18,000; the same-day fct change is innocent.
-    assert r["versions"]["int_orders_with_store"]["2026-11-30"]["effect_cents"] == -1_800_000
-    assert r["versions"]["int_orders_with_store"]["2026-11-23"]["effect_cents"] == 0
-    assert r["versions"]["fct_daily_revenue"]["2026-11-30"]["effect_cents"] == 0
-    assert r["causes"] == load(solutions / "case_001.json")["causes"]
-    assert r["unexplained_cents"] == 0
+    # 2) Same data: old key recovers EUR 18,000; the same-day fct change is innocent.
+    assert by_kind(evidence, "version_comparison", "int_orders_with_store")["2026-11-30"]["effect_cents"] == -1_800_000
+    assert by_kind(evidence, "version_comparison", "int_orders_with_store")["2026-11-23"]["effect_cents"] == 0
+    assert by_kind(evidence, "version_comparison", "fct_daily_revenue")["2026-11-30"]["effect_cents"] == 0
+    sol = load(solutions / "case_001.json")
+    assert [(v.claim.claim_type, v.claim.stage, v.claim.amount_cents) for v in ev.accepted] == [
+        (sol["diagnosis"], "int_orders_with_store", -1_800_000)
+    ]
+    assert ev.status == "fully_explained" and ev.unexplained_cents == 0
 
 
 def test_case_b_is_source_change(built):
     cases, solutions = built
-    r = attribute(cases / "case_002")
+    report, evidence, ev = run(cases / "case_002")
     for period, expected in (("2026-11-23", 10_000_000), ("2026-11-30", 8_200_000)):
-        t = r["periods"][period]
+        t = by_kind(evidence, "source_agreement")[period]
         assert t["control_cents"] == t["stages"]["loaded"] == t["stages"]["fct_daily_revenue"] == expected
-    # The refactor in the suspect model changes nothing on the same data.
-    v = r["versions"]["int_orders_with_store"]["2026-11-30"]
+    v = by_kind(evidence, "version_comparison", "int_orders_with_store")["2026-11-30"]
     assert v["before_cents"] == v["after_cents"] == 8_200_000
-    assert r["causes"] == load(solutions / "case_002.json")["causes"]
-    assert r["unexplained_cents"] == 0
+    sol = load(solutions / "case_002.json")
+    assert [(v.claim.claim_type, v.claim.stage, v.claim.amount_cents) for v in ev.accepted] == [
+        (c["claim_type"], c["stage"], c["amount_cents"]) for c in sol["causes"]
+    ]
+    assert ev.status == "fully_explained"
 
 
-def test_b_without_source_control_leaves_gap_unexplained(tmp_path):
-    spec = load(SPECS / "case_002.json") | {"case_id": "case_002_nocontrol", "source_control": False}
-    spec_path = tmp_path / "spec.json"
-    spec_path.write_text(json.dumps(spec), encoding="utf-8")
-    case_dir = build_case(spec_path, cases_dir=tmp_path / "cases", solutions_dir=tmp_path / "solutions")
-    r = attribute(case_dir)
-    assert r["causes"] == []
-    assert r["unexplained_cents"] == -1_800_000
-    assert r["missing_observations"] == ["source_control.daily_totals"]
+def test_b_without_source_control_leaves_gap_unexplained(built):
+    cases, _ = built
+    report, evidence, ev = run(cases / "case_002_nocontrol")
+    assert [v.claim.claim_type for v in ev.accepted] == ["insufficient_evidence"]
+    assert ev.accepted[0].claim.missing_observation == "source_control.daily_totals"
+    assert ev.unexplained_cents == -1_800_000 and ev.status == "unexplained"
 
 
 def test_business_day_uses_athens_time(built):
@@ -91,7 +87,6 @@ def test_business_day_uses_athens_time(built):
             "select count(*) from main.stg_orders"
             " where business_date <> cast(timezone('Europe/Athens', ordered_at) as date)"
         ).fetchone()[0]
-        # Some orders fall on a different UTC date than their Athens business date.
         shifted = con.execute(
             "select count(*) from main.stg_orders where business_date <> cast(ordered_at at time zone 'UTC' as date)"
         ).fetchone()[0]

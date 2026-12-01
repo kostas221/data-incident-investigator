@@ -9,9 +9,12 @@
 ```powershell
 uv sync
 uv run dii-build                                  # χτίζει cases/case_001 και cases/case_002
-uv run dii-check cases/case_001 cases/case_002    # οι δύο έλεγχοι SQL
+uv run dii-check cases/case_001 cases/case_002    # έλεγχοι, ισχυρισμοί, αξιολόγηση, αναφορά
+uv run dii-check cases/case_001 --save runs       # + report.json, evaluation.json, evidence/*.json
 uv run pytest
 ```
+
+Το `dii-check` τρέχει τον ντετερμινιστικό investigator ([src/dii/baseline.py](src/dii/baseline.py)). Κάθε παρατήρηση του καταγράφεται με `evidence_id`. Από τις παρατηρήσεις γράφει ισχυρισμούς, τους περνά από τον αξιολογητή ([src/dii/claims.py](src/dii/claims.py)) και παράγει την πρόζα μόνο από όσους έγιναν δεκτοί. Τι θεωρείται επαρκής απόδειξη περιγράφεται στο [docs/evidence_rules.md](docs/evidence_rules.md).
 
 ## Τα δίδυμα περιστατικά
 
@@ -34,7 +37,10 @@ dbt_project/                  stg → int (JOIN) → fct
 scenarios/specs/*.json        seed + περιγραφή αλλαγής + γνωστή λύση (είσοδος του builder)
 scenarios/sql_variants/       οι εκδόσεις SQL «after» που αναπτύσσει κάθε περιστατικό
 src/dii/builder.py            scenario builder
-src/dii/checks.py             source_agreement, compare_versions, attribute
+src/dii/evidence.py           Investigation: source_agreement, version_comparison, dropped_records → Evidence
+src/dii/claims.py             Claim, Report, evaluate (κανόνες αποδοχής), render (πρόζα)
+src/dii/baseline.py           ντετερμινιστικός investigator (το baseline για τους agents)
+src/dii/checks.py             CLI dii-check
 src/dii/snapshot.py           ανάγνωση read-only, απόδοση ref()/source()
 ```
 

@@ -1,0 +1,291 @@
+"""Claims, reports and the evaluator that decides which claims are proven.
+
+Rules (docs/evidence_rules.md). A claim is accepted only if the evidence it cites:
+  - exists, executed successfully, and is bound to the report's case, run, snapshot and metric;
+  - covers exactly the report's two periods;
+  - is of the right kind *for the claimed stage* and yields exactly the claimed amount.
+The correct amount alone is never enough. Amounts are integer cents; prose is generated
+from accepted claims only.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+
+from dii.evidence import Evidence
+
+EXPLAINING = {"source_change", "load_loss", "pipeline_change", "pipeline_join_change"}
+CLAIM_TYPES = EXPLAINING | {"insufficient_evidence"}
+
+
+@dataclass
+class Claim:
+    claim_type: str
+    stage: str
+    amount_cents: int
+    evidence_ids: list[str]
+    missing_observation: str | None = None
+    compatible_explanations: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Report:
+    case_id: str
+    run_id: str
+    snapshot_sha256: str
+    metric: str
+    periods: dict  # {"baseline": "YYYY-MM-DD", "current": "YYYY-MM-DD"}
+    delta_cents: int
+    claims: list[Claim]
+
+    def to_json(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, data: dict) -> "Report":
+        return cls(**{**data, "claims": [Claim(**c) for c in data["claims"]]})
+
+
+@dataclass
+class Verdict:
+    claim: Claim
+    accepted: bool
+    reasons: list[str]
+    proof: str | None = None  # which acceptance rule was satisfied
+
+
+@dataclass
+class Evaluation:
+    report: Report
+    verdicts: list[Verdict]
+    explained_cents: int
+    unexplained_cents: int
+    status: str  # fully_explained | partially_explained | unexplained | rejected_report
+    report_errors: list[str]
+
+    @property
+    def accepted(self) -> list[Verdict]:
+        return [v for v in self.verdicts if v.accepted]
+
+
+class _Reject(Exception):
+    pass
+
+
+def _need(cond: bool, reason: str) -> None:
+    if not cond:
+        raise _Reject(reason)
+
+
+def _per_period(evs: list[Evidence], report: Report, kind: str, stage: str | None) -> dict[str, Evidence]:
+    """Exactly one `kind` evidence per report period, on `stage`; else reject."""
+    picked = [e for e in evs if e.kind == kind and (stage is None or e.stage == stage)]
+    _need(bool(picked), f"no {kind} evidence" + (f" on stage {stage}" if stage else ""))
+    by_period: dict[str, Evidence] = {}
+    for e in picked:
+        _need(e.period in report.periods.values(), f"{kind} evidence {e.evidence_id} is for period {e.period}, "
+              f"not one of the report periods {sorted(report.periods.values())}")
+        _need(e.period not in by_period, f"two {kind} evidence records for period {e.period}")
+        by_period[e.period] = e
+    for name, p in report.periods.items():
+        _need(p in by_period, f"no {kind} evidence for the {name} period {p}")
+    return by_period
+
+
+def _amount(claim: Claim, expected: int, how: str) -> None:
+    _need(claim.amount_cents == expected,
+          f"amount {claim.amount_cents} != {expected} ({how})")
+
+
+# -- one function per claim type; each returns the name of the satisfied proof -------------------
+
+
+def _source_change(claim: Claim, evs: list[Evidence], r: Report) -> str:
+    _need(claim.stage == "source", "source_change must be on stage 'source'")
+    sa = _per_period(evs, r, "source_agreement", None)
+    b, c = sa[r.periods["baseline"]].result, sa[r.periods["current"]].result
+    for p, res in ((r.periods["baseline"], b), (r.periods["current"], c)):
+        _need(res["control_cents"] is not None, f"no independent source total for {p}")
+        _need(res["control_cents"] == res["stages"]["loaded"],
+              f"source ({res['control_cents']}) and load ({res['stages']['loaded']}) disagree on {p}")
+    _amount(claim, c["control_cents"] - b["control_cents"], "control(current) - control(baseline)")
+    return "independent_source_totals"
+
+
+def _load_loss(claim: Claim, evs: list[Evidence], r: Report) -> str:
+    _need(claim.stage == "loaded", "load_loss must be on stage 'loaded'")
+    sa = _per_period(evs, r, "source_agreement", None)
+    gaps = {}
+    for p, e in sa.items():
+        _need(e.result["control_cents"] is not None, f"no independent source total for {p}")
+        gaps[p] = e.result["control_cents"] - e.result["stages"]["loaded"]
+    _amount(claim, -(gaps[r.periods["current"]] - gaps[r.periods["baseline"]]), "change in source-load gap")
+    return "source_load_gap"
+
+
+def _pipeline_versions(claim: Claim, evs: list[Evidence], r: Report, join_only: bool) -> str:
+    vc = _per_period(evs, r, "version_comparison", claim.stage)
+    if join_only:
+        for e in vc.values():
+            _need(e.result["join_only"], f"version diff of {claim.stage} is not limited to the join condition")
+    effect = vc[r.periods["current"]].result["effect_cents"] - vc[r.periods["baseline"]].result["effect_cents"]
+    _need(effect != 0, f"before and after SQL of {claim.stage} agree on the same data")
+    _amount(claim, effect, "version effect(current) - version effect(baseline), same data")
+    return "isolated_join_key_change" if join_only else "version_isolation"
+
+
+def _pipeline_dropped(claim: Claim, evs: list[Evidence], r: Report) -> str:
+    dr = _per_period(evs, r, "dropped_records", claim.stage)
+    cur = dr[r.periods["current"]].result
+    keys = cur["kept_by_key_cents"]
+    _need(cur["dropped_cents"] != 0, f"no records dropped in {claim.stage} on {r.periods['current']}")
+    _need(any(v == cur["dropped_cents"] for v in keys.values()),
+          "no candidate key would have kept all dropped records")
+    _need(any(v == 0 for v in keys.values()),
+          "no candidate key explains why the records were dropped")
+    effect = -(cur["dropped_cents"] - dr[r.periods["baseline"]].result["dropped_cents"])
+    _amount(claim, effect, "-(dropped(current) - dropped(baseline))")
+    return "identified_dropped_records"
+
+
+def _pipeline_join_change(claim: Claim, evs: list[Evidence], r: Report) -> str:
+    """Two independent valid proofs; either one is enough."""
+    failures = []
+    for proof in (lambda: _pipeline_versions(claim, evs, r, join_only=True),
+                  lambda: _pipeline_dropped(claim, evs, r)):
+        try:
+            return proof()
+        except _Reject as e:
+            failures.append(str(e))
+    raise _Reject("; ".join(failures))
+
+
+def _insufficient(claim: Claim, evs: list[Evidence], r: Report) -> str:
+    _need(bool(claim.missing_observation), "insufficient_evidence must name the missing observation")
+    _need(len(claim.compatible_explanations) >= 2, "must list the explanations that remain compatible")
+    _need(claim.stage == "loaded", "insufficient_evidence (v0) describes the change at stage 'loaded'")
+    sa = _per_period(evs, r, "source_agreement", None)
+    if claim.missing_observation == "source_control.daily_totals":
+        _need(any(e.result["control_cents"] is None for e in sa.values()),
+              "the named observation is not actually missing")
+    loaded = {p: e.result["stages"]["loaded"] for p, e in sa.items()}
+    _amount(claim, loaded[r.periods["current"]] - loaded[r.periods["baseline"]], "loaded(current) - loaded(baseline)")
+    return "named_missing_observation"
+
+
+RULES = {
+    "source_change": _source_change,
+    "load_loss": _load_loss,
+    "pipeline_change": lambda c, e, r: _pipeline_versions(c, e, r, join_only=False),
+    "pipeline_join_change": _pipeline_join_change,
+    "insufficient_evidence": _insufficient,
+}
+
+
+def _check_binding(report: Report, case: dict, snapshot_sha256: str) -> list[str]:
+    alert = case["alert"]
+    errors = []
+    expected = {
+        "case_id": case["case_id"],
+        "run_id": case["run"]["invocation_id"],
+        "snapshot_sha256": snapshot_sha256,
+        "metric": alert["metric"],
+        "periods": {"baseline": alert["baseline_period"], "current": alert["current_period"]},
+        "delta_cents": alert["delta_cents"],
+    }
+    for k, v in expected.items():
+        if getattr(report, k) != v:
+            errors.append(f"report {k}={getattr(report, k)!r} does not match the case ({v!r})")
+    return errors
+
+
+def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot_sha256: str) -> Evaluation:
+    report_errors = _check_binding(report, case, snapshot_sha256)
+    verdicts: list[Verdict] = []
+    explained_stages: set[str] = set()
+
+    for claim in report.claims:
+        try:
+            _need(not report_errors, "report is not bound to this case/run/snapshot/metric/periods")
+            _need(claim.claim_type in CLAIM_TYPES, f"unknown claim_type {claim.claim_type}")
+            _need(bool(claim.evidence_ids), "no evidence_ids")
+            evs = []
+            for eid in claim.evidence_ids:
+                _need(eid in evidence, f"evidence {eid} does not exist")
+                e = evidence[eid]
+                _need(e.status == "ok", f"evidence {eid} failed: {e.error}")
+                for attr in ("case_id", "run_id", "snapshot_sha256", "metric"):
+                    _need(getattr(e, attr) == getattr(report, attr),
+                          f"evidence {eid} has {attr}={getattr(e, attr)!r}, report has {getattr(report, attr)!r}")
+                evs.append(e)
+            proof = RULES[claim.claim_type](claim, evs, report)
+            if claim.claim_type in EXPLAINING:
+                _need(claim.stage not in explained_stages,
+                      f"double count: stage {claim.stage} is already explained by another accepted claim")
+                explained_stages.add(claim.stage)
+            verdicts.append(Verdict(claim, True, [], proof))
+        except _Reject as e:
+            verdicts.append(Verdict(claim, False, [str(e)]))
+
+    explained = sum(v.claim.amount_cents for v in verdicts if v.accepted and v.claim.claim_type in EXPLAINING)
+    unexplained = report.delta_cents - explained
+    if report_errors:
+        status = "rejected_report"
+    elif unexplained == 0 and explained != 0:
+        status = "fully_explained"
+    elif explained != 0:
+        status = "partially_explained"
+    else:
+        status = "unexplained"
+    return Evaluation(report, verdicts, explained, unexplained, status, report_errors)
+
+
+# -- prose, generated from accepted claims only -----------------------------------------------
+
+
+def eur(cents: int, signed: bool = True) -> str:
+    sign = "-" if cents < 0 else ("+" if signed and cents > 0 else "")
+    whole, frac = divmod(abs(cents), 100)
+    return f"{sign}€{whole:,}".replace(",", ".") + f",{frac:02d}"
+
+
+def _date(iso: str) -> str:
+    y, m, d = iso.split("-")
+    return f"{d}/{m}/{y}"
+
+
+TEMPLATES = {
+    "pipeline_join_change": "{amount} από αλλαγή του κλειδιού JOIN στο {stage} (pipeline).",
+    "pipeline_change": "{amount} από αλλαγή του SQL στο {stage} (pipeline).",
+    "source_change": "{amount} ήδη στην πηγή, επιβεβαιωμένο από ανεξάρτητο σύνολο ελέγχου. "
+                     "Ο εμπορικός λόγος είναι ξεχωριστό ερώτημα.",
+    "load_loss": "{amount} χάθηκαν στη φόρτωση (πηγή != φορτωμένα).",
+}
+
+
+def render(ev: Evaluation, alert: dict) -> str:
+    r = ev.report
+    lines = [
+        f"{r.metric}: {eur(alert['baseline_cents'], False)} ({_date(r.periods['baseline'])}) -> "
+        f"{eur(alert['observed_cents'], False)} ({_date(r.periods['current'])}), "
+        f"διαφορά {eur(r.delta_cents)}."
+    ]
+    if ev.report_errors:
+        return "\n".join(lines + ["Η αναφορά απορρίφθηκε: δεν αντιστοιχεί σε αυτό το run/snapshot."])
+    for v in ev.accepted:
+        c = v.claim
+        if c.claim_type in TEMPLATES:
+            lines.append("- " + TEMPLATES[c.claim_type].format(amount=eur(c.amount_cents), stage=c.stage)
+                         + f" [{', '.join(c.evidence_ids)}]")
+    lines.append(f"Ανεξήγητο υπόλοιπο: {eur(ev.unexplained_cents)}.")
+    for v in ev.accepted:
+        c = v.claim
+        if c.claim_type == "insufficient_evidence":
+            lines.append(
+                f"- {eur(c.amount_cents)} υπάρχουν ήδη στις φορτωμένες παραγγελίες, αλλά λείπει το "
+                f"{c.missing_observation}. Παραμένουν συμβατά: {', '.join(c.compatible_explanations)}."
+            )
+    rejected = len(ev.verdicts) - len(ev.accepted)
+    if rejected:
+        lines.append(f"({rejected} ισχυρισμοί απορρίφθηκαν από τον αξιολογητή και δεν περιλαμβάνονται.)")
+    return "\n".join(lines)
