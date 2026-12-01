@@ -254,3 +254,7 @@ def test_deterministic_baseline_solves_every_case(built, case_id):
     report, evidence, case, sha = investigate_case(cases / case_id)
     g = grade(evaluate(report, evidence, case, sha), load_solution(solutions, case_id))
     assert g["success"], g
+
+
+def test_contract_says_where_ruled_out_causes_go():
+    assert "ruled out" in system_prompt() and "notes" in system_prompt()

@@ -215,3 +215,13 @@ def test_evidence_is_reproducible_from_its_record(case_a):
     with open_readonly(inv.snapshot_path) as con:
         row = con.execute(q["sql"], [date.fromisoformat(p["value"]) for p in q["params"]]).fetchone()
     assert row[1] == e.result["dropped_cents"] == 1_800_000
+
+
+def test_rejects_a_ruled_out_cause_submitted_as_a_zero_claim(case_a):
+    """Source and load agree, so load_loss is ruled out; claiming it as a cause of EUR 0 is rejected."""
+    inv, ids = case_a
+    ev = judge(inv, Claim("pipeline_join_change", INT, None, ids["diff_int"] + ids["vc_int"]),
+               Claim("load_loss", "loaded", None, ids["st"]))
+    assert [v.accepted for v in ev.verdicts] == [True, False]
+    assert "explains 0" in ev.verdicts[1].reasons[0]
+    assert ev.status == "fully_explained"

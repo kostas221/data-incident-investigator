@@ -244,6 +244,9 @@ def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot
                 evs.append(e)
             proof = RULES[claim.claim_type](claim, evs, report)
             if claim.claim_type in EXPLAINING:
+                _need(claim.amount_cents != 0,
+                      f"{claim.claim_type} on {claim.stage} explains 0: a ruled-out cause is not a claim "
+                      "(mention it in the notes)")
                 _need(claim.stage not in explained_stages,
                       f"double count: stage {claim.stage} is already explained by another accepted claim")
                 explained_stages.add(claim.stage)
