@@ -6,7 +6,9 @@ Three layers, so a live run, a replayed run and a scripted test run share one lo
   - an *LLM* sends a request and returns the raw response as a dict (live API, or a recording);
   - a `Budget` enforces per-run token and dollar limits across every call of every agent in a run.
 
-Supported providers: "openai" (Chat Completions) and "anthropic" (Messages API).
+Supported providers: "openai" (Responses API), "openai-chat" (Chat Completions) and "anthropic"
+(Messages API). Reasoning models such as gpt-6-luna accept function tools with reasoning only on
+the Responses API.
 For a fair architecture comparison, keep one provider and one model for the whole evaluation.
 """
 
@@ -15,7 +17,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": None}  # openai: pass --model explicitly
+DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": None, "openai-chat": None}  # openai: pass --model
 
 # USD per million tokens: (input, output, cached input). Anthropic cache writes bill 1.25x input.
 # Anthropic first-party prices, cached 2026-11-03. OpenAI prices are not built in: pass them per run.
@@ -107,8 +109,10 @@ class AnthropicFormat:
         self.messages.append({"role": "user", "content": blocks})
 
 
-class OpenAIFormat:
-    provider = "openai"
+class OpenAIChatFormat:
+    """OpenAI Chat Completions."""
+
+    provider = "openai-chat"
 
     def __init__(self, system: str, tools: list[dict]):
         self.messages: list[dict] = [{"role": "system", "content": system}]
@@ -174,7 +178,78 @@ class OpenAIFormat:
                                   "content": ("ERROR: " + r.content) if r.is_error else r.content})
 
 
-FORMATS = {"anthropic": AnthropicFormat, "openai": OpenAIFormat}
+class OpenAIResponsesFormat:
+    """OpenAI Responses API. Output items (reasoning, messages, function calls) go back as input."""
+
+    provider = "openai"
+
+    def __init__(self, system: str, tools: list[dict]):
+        self.instructions = system
+        self.input: list[dict] = []
+        self.tools = [
+            {"type": "function", "name": t["name"], "description": t["description"], "parameters": t["input_schema"]}
+            for t in tools
+        ]
+
+    def add_user(self, text: str) -> None:
+        self.input.append({"role": "user", "content": text})
+
+    def request(self) -> dict:
+        return {"instructions": self.instructions, "tools": self.tools, "input": self.input}
+
+    @staticmethod
+    def parse(raw: dict) -> Turn:
+        calls, texts, refusal = [], [], None
+        for item in raw.get("output") or []:
+            kind = item.get("type")
+            if kind == "function_call":
+                try:
+                    args = json.loads(item.get("arguments") or "{}")
+                    error = None if isinstance(args, dict) else "arguments are not a JSON object"
+                except json.JSONDecodeError as e:
+                    args, error = {}, f"arguments are not valid JSON: {e}"
+                calls.append(ToolCall(item["call_id"], item.get("name", ""),
+                                      args if isinstance(args, dict) else {}, error))
+            elif kind == "message":
+                for part in item.get("content") or []:
+                    if part.get("type") == "output_text":
+                        texts.append(part.get("text", ""))
+                    elif part.get("type") == "refusal":
+                        refusal = part.get("refusal", "")
+        reason = (raw.get("incomplete_details") or {}).get("reason")
+        if refusal is not None or reason == "content_filter":
+            stop = "refusal"
+        elif raw.get("status") == "incomplete" and not calls:
+            stop = "max_tokens"
+        elif calls:
+            stop = "tool_use"
+        else:
+            stop = "end_turn"
+        u = raw.get("usage") or {}
+        total_in = u.get("input_tokens") or 0
+        details = u.get("input_tokens_details") or {}
+        cached = details.get("cached_tokens") or 0
+        written = details.get("cache_write_tokens") or 0
+        # Both are reported as breakdowns of input_tokens; count every token once.
+        return Turn(
+            model=raw.get("model", ""), stop=stop, text="".join(texts), tool_calls=calls,
+            usage={"input": max(total_in - cached - written, 0), "output": u.get("output_tokens") or 0,
+                   "cache_read": cached, "cache_write": written},
+            stop_detail=refusal or reason,
+        )
+
+    def add_assistant(self, raw: dict) -> None:
+        self.input.extend(raw.get("output") or [])
+
+    def add_tool_results(self, results: list[ToolResult]) -> None:
+        for r in results:
+            self.input.append({"type": "function_call_output", "call_id": r.id,
+                               "output": ("ERROR: " + r.content) if r.is_error else r.content})
+
+
+OpenAIFormat = OpenAIChatFormat  # earlier name
+
+FORMATS = {"anthropic": AnthropicFormat, "openai": OpenAIResponsesFormat, "openai-chat": OpenAIChatFormat}
 
 
 # -- usage, prices, budget ---------------------------------------------------------------------------
@@ -208,13 +283,15 @@ class Usage:
             self.models.append(turn.model)
         if self.prices:
             p_in, p_out, p_read = self.prices["input"], self.prices["output"], self.prices["cached"]
+            p_write = self.prices.get("cache_write", p_in)
         elif turn.model in PRICES:
             p_in, p_out, p_read = PRICES[turn.model]
+            p_write = p_in * 1.25  # Anthropic 5-minute cache writes
         else:
             self.unpriced_calls += 1
             return
         self.cost_usd += (u["input"] * p_in + u["output"] * p_out + u["cache_read"] * p_read
-                          + u["cache_write"] * p_in * 1.25) / 1_000_000
+                          + u["cache_write"] * p_write) / 1_000_000
 
     def to_json(self) -> dict:
         return {
@@ -274,26 +351,33 @@ class LiveAnthropicLLM:
 
 
 class LiveOpenAILLM:
-    """OpenAI via Chat Completions. Credentials from the environment (OPENAI_API_KEY)."""
+    """OpenAI via the Responses API (default) or Chat Completions. Credentials: OPENAI_API_KEY."""
 
-    provider = "openai"
-
-    def __init__(self, model: str, max_completion_tokens: int = 16000, reasoning_effort: str | None = None):
+    def __init__(self, model: str, api: str = "responses", max_output_tokens: int = 16000,
+                 reasoning_effort: str | None = None):
         import openai
 
+        if api not in ("responses", "chat"):
+            raise ValueError("api must be 'responses' or 'chat'")
         self.client = openai.OpenAI()
-        self.model, self.max_completion_tokens, self.reasoning_effort = model, max_completion_tokens, reasoning_effort
+        self.provider = "openai" if api == "responses" else "openai-chat"
+        self.model, self.api = model, api
+        self.max_output_tokens, self.reasoning_effort = max_output_tokens, reasoning_effort
         self.api_errors = (openai.APIError,)
 
     def describe(self) -> dict:
-        return {"provider": self.provider, "mode": "live", "model": self.model,
-                "max_completion_tokens": self.max_completion_tokens, "reasoning_effort": self.reasoning_effort}
+        return {"provider": self.provider, "mode": "live", "model": self.model, "api": self.api,
+                "max_output_tokens": self.max_output_tokens, "reasoning_effort": self.reasoning_effort}
 
     def create(self, request: dict) -> dict:
-        kwargs = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
-        response = self.client.chat.completions.create(
-            model=self.model, max_completion_tokens=self.max_completion_tokens, **request, **kwargs,
-        )
+        if self.api == "responses":
+            kwargs = {"reasoning": {"effort": self.reasoning_effort}} if self.reasoning_effort else {}
+            response = self.client.responses.create(
+                model=self.model, max_output_tokens=self.max_output_tokens, **request, **kwargs)
+        else:
+            kwargs = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
+            response = self.client.chat.completions.create(
+                model=self.model, max_completion_tokens=self.max_output_tokens, **request, **kwargs)
         return response.model_dump(mode="json", exclude_none=True)
 
 

@@ -91,7 +91,8 @@ def main(argv: list[str] | None = None) -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--live", action="store_true", help="call the Claude API (costs money)")
     mode.add_argument("--replay", type=Path, help="transcript.json of an earlier run (no API key needed)")
-    parser.add_argument("--provider", default="openai", choices=["openai", "anthropic"])
+    parser.add_argument("--provider", default="openai", choices=["openai", "openai-chat", "anthropic"],
+                        help="openai = Responses API (tools + reasoning); openai-chat = Chat Completions")
     parser.add_argument("--model", help="required for openai; anthropic default: " + DEFAULT_MODELS["anthropic"])
     parser.add_argument("--effort", help="anthropic: low..max (default high); openai: reasoning_effort for "
                                          "reasoning models (default: not sent)")
@@ -99,6 +100,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--price-out", type=float, help="USD per million output tokens")
     parser.add_argument("--price-cached", type=float, help="USD per million cached input tokens "
                                                            "(default: same as --price-in, a safe upper bound)")
+    parser.add_argument("--price-cache-write", type=float, help="USD per million input tokens written to the "
+                                                                "cache (default: same as --price-in)")
     parser.add_argument("--max-total-tokens", type=int, default=150_000)
     parser.add_argument("--max-cost-usd", type=float, default=1.00)
     parser.add_argument("--max-turns", type=int, default=25)
@@ -115,7 +118,8 @@ def main(argv: list[str] | None = None) -> None:
         if args.price_in is None or args.price_out is None:
             raise SystemExit("Give both --price-in and --price-out.")
         prices = {"input": args.price_in, "output": args.price_out,
-                  "cached": args.price_cached if args.price_cached is not None else args.price_in}
+                  "cached": args.price_cached if args.price_cached is not None else args.price_in,
+                  "cache_write": args.price_cache_write if args.price_cache_write is not None else args.price_in}
 
     recorded = None
     if args.live:
@@ -125,14 +129,16 @@ def main(argv: list[str] | None = None) -> None:
         model = args.model or DEFAULT_MODELS[args.provider]
         if model is None:
             raise SystemExit(f"Give --model for provider {args.provider}.")
-        key_vars = {"openai": ["OPENAI_API_KEY"], "anthropic": ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]}
+        key_vars = {"openai": ["OPENAI_API_KEY"], "openai-chat": ["OPENAI_API_KEY"],
+                    "anthropic": ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]}
         if not any(os.environ.get(v) for v in key_vars[args.provider]):
             raise SystemExit(f"Set {key_vars[args.provider][0]} for a live run, or use --replay <transcript.json>.")
         if prices is None and model not in PRICES:
             raise SystemExit(f"No built-in prices for {model}: give --price-in and --price-out (USD per "
                              "million tokens, from the provider's pricing page) so the cost limit can be enforced.")
-        if args.provider == "openai":
-            llm = LiveOpenAILLM(model=model, reasoning_effort=args.effort)
+        if args.provider in ("openai", "openai-chat"):
+            llm = LiveOpenAILLM(model=model, api="responses" if args.provider == "openai" else "chat",
+                                reasoning_effort=args.effort)
         else:
             llm = LiveAnthropicLLM(model=model, effort=args.effort or "high")
     else:

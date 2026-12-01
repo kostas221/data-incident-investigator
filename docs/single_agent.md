@@ -7,7 +7,7 @@
 | Αρχείο | Περιεχόμενο |
 |---|---|
 | [src/dii/agents/single.py](../src/dii/agents/single.py) | prompt, εργαλείο `submit_report`, loop |
-| [src/dii/agents/llm.py](../src/dii/agents/llm.py) | formats ανά πάροχο (`OpenAIFormat`, `AnthropicFormat`), `LiveOpenAILLM`, `LiveAnthropicLLM`, `ReplayLLM`, `Budget`, κόστος |
+| [src/dii/agents/llm.py](../src/dii/agents/llm.py) | formats ανά πάροχο (`OpenAIResponsesFormat`, `OpenAIChatFormat`, `AnthropicFormat`), `LiveOpenAILLM`, `LiveAnthropicLLM`, `ReplayLLM`, `Budget`, κόστος |
 | [src/dii/agents/cli.py](../src/dii/agents/cli.py) | `dii-agent` |
 | [src/dii/grading.py](../src/dii/grading.py) | βαθμολόγηση έναντι της λύσης, που ο agent δεν βλέπει ποτέ |
 
@@ -17,10 +17,17 @@
 
 | `--provider` | API | Κλειδί | Μοντέλο | Τιμές |
 |---|---|---|---|---|
-| `openai` (προεπιλογή) | Chat Completions | `OPENAI_API_KEY` | **υποχρεωτικό** `--model` | **υποχρεωτικές** `--price-in`, `--price-out` (USD ανά εκατ. tokens, από τη σελίδα τιμών της OpenAI) |
+| `openai` (προεπιλογή) | Responses API | `OPENAI_API_KEY` | **υποχρεωτικό** `--model` | **υποχρεωτικές** `--price-in`, `--price-out` (USD ανά εκατ. tokens, από τη σελίδα τιμών της OpenAI) |
+| `openai-chat` | Chat Completions | `OPENAI_API_KEY` | **υποχρεωτικό** `--model` | όπως παραπάνω |
 | `anthropic` | Messages API | `ANTHROPIC_API_KEY` | `claude-opus-5-5` | ενσωματωμένες |
 
-Χωρίς τιμές δεν μπορεί να επιβληθεί το όριο δαπάνης. Γι' αυτό ένα live run χωρίς τιμές αρνείται να ξεκινήσει. Το `--price-cached` είναι η τιμή για τα cached input tokens. Αν δεν δοθεί, χρησιμοποιείται η τιμή του `--price-in`, που είναι ασφαλές άνω όριο. Για μοντέλα reasoning της OpenAI, το `--effort` στέλνεται ως `reasoning_effort`. Αν δεν δοθεί, δεν στέλνεται.
+Για την OpenAI η προεπιλογή είναι το Responses API. Τα μοντέλα reasoning, όπως το `gpt-6-luna`, δεν δέχονται εργαλεία στο Chat Completions όσο το reasoning είναι ενεργό. Το Responses API τα δέχεται, και τα reasoning items ξαναστέλνονται σε κάθε βήμα, ώστε το μοντέλο να μη χάνει τον συλλογισμό του ανάμεσα στις κλήσεις εργαλείων. Το `--effort` στέλνεται ως `reasoning.effort`. Αν δεν δοθεί, ισχύει η προεπιλογή του μοντέλου.
+
+Χωρίς τιμές δεν μπορεί να επιβληθεί το όριο δαπάνης. Γι' αυτό ένα live run χωρίς τιμές αρνείται να ξεκινήσει. Δύο ακόμη τιμές είναι προαιρετικές:
+- **`--price-cached`:** για τα cached input tokens.
+- **`--price-cache-write`:** για τα tokens που γράφονται στην cache. Το Responses API τα αναφέρει ξεχωριστά (`cache_write_tokens`).
+
+Αν δεν δοθούν, χρησιμοποιείται η τιμή του `--price-in`.
 
 **Για δίκαιη σύγκριση αρχιτεκτονικών, όλη η αξιολόγηση γίνεται με έναν πάροχο και ένα μοντέλο.**
 
