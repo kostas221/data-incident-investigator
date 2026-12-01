@@ -20,6 +20,7 @@ dii-build = "dii.builder:main"
 dii-check = "dii.checks:main"
 dii-evidence = "dii.evidence_cli:main"
 dii-agent = "dii.agents.cli:main"
+dii-eval = "dii.eval:main"
 
 [dependency-groups]
 dev = ["pytest==9.2.0"]

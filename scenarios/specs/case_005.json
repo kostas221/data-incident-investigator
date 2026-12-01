@@ -1,5 +1,7 @@
 {
   "case_id": "case_005",
+  "split": "dev",
+  "family": "join_key_plus_source",
   "seed": 4505,
   "description": "Demo with the source total hidden. Same data as case_004 without source_control.daily_totals: EUR 11,000 is still provable on the same data (JOIN key), EUR 7,000 must stay unexplained with the missing observation named.",
   "metric": "daily_net_revenue",

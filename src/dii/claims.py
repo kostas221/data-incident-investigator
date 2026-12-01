@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 
 from dii.evidence import Evidence
 
-EXPLAINING = {"source_change", "load_loss", "pipeline_change", "pipeline_join_change"}
+EXPLAINING = {"source_change", "load_loss", "pipeline_change", "pipeline_join_change", "join_duplication"}
 CLAIM_TYPES = EXPLAINING | {"insufficient_evidence"}
 
 
@@ -125,9 +125,11 @@ def _source_change(claim: Claim, evs: list[Evidence], r: Report) -> str:
     _need(claim.stage == "source", "source_change must be on stage 'source'")
     st = _per_period(evs, r, "source_totals", "source")
     b, c = st[r.periods["baseline"]].result, st[r.periods["current"]].result
-    for p, res in ((r.periods["baseline"], b), (r.periods["current"], c)):
-        _need(res["gap_cents"] == 0,
-              f"source ({res['control_cents']}) and load ({res['loaded_cents']}) disagree on {p}")
+    # Calibration: in at least one period the control total equals the loaded total, so both measure the
+    # same metric. A gap in the other period is a separate cause (load_loss); it does not change how much
+    # the source itself moved.
+    _need(b["gap_cents"] == 0 or c["gap_cents"] == 0,
+          "source and load disagree in both periods: the control total cannot be calibrated against the load")
     _amount(claim, c["control_cents"] - b["control_cents"], "control(current) - control(baseline)")
     return "independent_source_totals"
 
@@ -185,6 +187,16 @@ def _pipeline_join_change(claim: Claim, evs: list[Evidence], r: Report) -> str:
     raise _Reject("; ".join(failures))
 
 
+def _join_duplication(claim: Claim, evs: list[Evidence], r: Report) -> str:
+    """Rows multiplied by a JOIN (fan-out), proven by inspect_join in both periods; no deployment needed."""
+    ji = _per_period(evs, r, "join_inspection", claim.stage)
+    dup = {p: e.result["duplicated_cents"] for p, e in ji.items()}
+    effect = dup[r.periods["current"]] - dup[r.periods["baseline"]]
+    _need(effect != 0, f"{claim.stage} duplicates the same value in both periods")
+    _amount(claim, effect, "duplicated(current) - duplicated(baseline)")
+    return "identified_duplicated_records"
+
+
 def _insufficient(claim: Claim, evs: list[Evidence], r: Report) -> str:
     _need(bool(claim.missing_observation), "insufficient_evidence must name the missing observation")
     _need(len(claim.compatible_explanations) >= 2, "must list the explanations that remain compatible")
@@ -202,6 +214,7 @@ RULES = {
     "load_loss": _load_loss,
     "pipeline_change": _pipeline_change,
     "pipeline_join_change": _pipeline_join_change,
+    "join_duplication": _join_duplication,
     "insufficient_evidence": _insufficient,
 }
 
@@ -287,6 +300,7 @@ TEMPLATES = {
     "source_change": "{amount} ήδη στην πηγή, επιβεβαιωμένο από ανεξάρτητο σύνολο ελέγχου. "
                      "Ο εμπορικός λόγος είναι ξεχωριστό ερώτημα.",
     "load_loss": "{amount} χάθηκαν στη φόρτωση (πηγή != φορτωμένα).",
+    "join_duplication": "{amount} από εγγραφές που διπλασίασε το JOIN στο {stage} (pipeline).",
 }
 
 

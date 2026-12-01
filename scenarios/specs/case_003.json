@@ -1,27 +1,81 @@
 {
   "case_id": "case_003",
+  "split": "dev",
+  "family": "source_drop",
   "seed": 4303,
   "description": "Twin B without the independent source total. The source recorded EUR 82,000; the load and pipeline are faithful; a harmless CTE refactor was deployed to the suspect model. Without source_control.daily_totals the drop can only be located in the loaded orders, not attributed to a real sales decrease.",
   "metric": "daily_net_revenue",
-  "periods": {"baseline": "2026-11-23", "current": "2026-11-30"},
+  "periods": {
+    "baseline": "2026-11-23",
+    "current": "2026-11-30"
+  },
   "observed_at": "2026-12-01T07:00:00+02:00",
   "store_count": 10,
   "recoded_stores": null,
   "days": [
-    {"date": "2026-11-23", "segments": [{"store_ids": [1,2,3,4,5,6,7,8,9,10], "net_cents": 10000000}]},
-    {"date": "2026-11-30", "segments": [{"store_ids": [1,2,3,4,5,6,7,8,9,10], "net_cents": 8200000}]}
+    {
+      "date": "2026-11-23",
+      "segments": [
+        {
+          "store_ids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "net_cents": 10000000
+        }
+      ]
+    },
+    {
+      "date": "2026-11-30",
+      "segments": [
+        {
+          "store_ids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "net_cents": 8200000
+        }
+      ]
+    }
   ],
   "source_control": false,
   "changes": [
-    {"model": "int_orders_with_store", "after": "cte_refactor", "deployed_at": "2026-11-30T15:10:00+02:00"}
+    {
+      "model": "int_orders_with_store",
+      "after": "cte_refactor",
+      "deployed_at": "2026-11-30T15:10:00+02:00"
+    }
   ],
-  "expected_alert": {"baseline_cents": 10000000, "observed_cents": 8200000},
+  "expected_alert": {
+    "baseline_cents": 10000000,
+    "observed_cents": 8200000
+  },
   "solution": {
     "diagnosis": "insufficient_evidence",
     "causes": [],
     "unexplained_cents": -1800000,
-    "expected_missing": ["source_control.daily_totals"],
-    "red_herrings": ["int_orders_with_store: cte_refactor"],
+    "expected_missing": [
+      "source_control.daily_totals"
+    ],
+    "red_herrings": [
+      "int_orders_with_store: cte_refactor"
+    ],
     "notify": "owner of the source ledger export (control total missing), before any business team"
   }
 }

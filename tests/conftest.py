@@ -32,3 +32,13 @@ def built_team(tmp_path_factory):
     for spec in ("case_004.json", "case_005.json"):
         build_case(SPECS / spec, cases_dir=cases, solutions_dir=solutions)
     return cases, solutions
+
+
+@pytest.fixture(scope="session")
+def built_dev(tmp_path_factory):
+    """Every development case, built once (section 6)."""
+    root = tmp_path_factory.mktemp("build_dev")
+    cases, solutions = root / "cases", root / "solutions"
+    for spec in sorted(SPECS.glob("case_00*.json")):
+        build_case(spec, cases_dir=cases, solutions_dir=solutions)
+    return cases, solutions

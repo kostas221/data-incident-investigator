@@ -94,7 +94,9 @@ def random_instant(rng: random.Random, day: date) -> datetime:
     return instant.astimezone(timezone.utc)
 
 
-def generate_orders(spec: dict, rng: random.Random) -> list[Order]:
+def generate_orders(spec: dict, rng: random.Random, observed_at: datetime | None = None) -> list[Order]:
+    """Segments may set `loaded_late_hours`: their rows reach the warehouse that many hours AFTER
+    observed_at, so the snapshot lacks them while the independent source total includes them."""
     recoded = spec.get("recoded_stores") or {}
     recoded_ids = set(recoded.get("store_ids", []))
     recoded_from = date.fromisoformat(recoded["effective_date"]) if recoded else None
@@ -110,6 +112,9 @@ def generate_orders(spec: dict, rng: random.Random) -> list[Order]:
         day = date.fromisoformat(day_spec["date"])
         for seg in day_spec["segments"]:
             store_ids = seg["store_ids"]
+            late_hours = seg.get("loaded_late_hours")
+            if late_hours and observed_at is None:
+                raise ValueError("loaded_late_hours needs observed_at")
             n_counted = max(len(store_ids) * 20, seg["net_cents"] // 25_000)
             nets = split_exact(rng, seg["net_cents"], n_counted)
             # Noise orders that the metric must ignore.
@@ -123,6 +128,9 @@ def generate_orders(spec: dict, rng: random.Random) -> list[Order]:
                 if status == "completed" and rng.random() < 0.08:
                     refund = rng.randint(100, 5_000)
                 ordered_at = random_instant(rng, day)
+                loaded_at = ordered_at + timedelta(minutes=rng.randint(2, 90))  # same RNG stream either way
+                if late_hours:
+                    loaded_at = observed_at + timedelta(hours=late_hours, minutes=rng.randint(1, 59))
                 orders.append(
                     Order(
                         order_id=f"o{seq:07d}",
@@ -132,7 +140,7 @@ def generate_orders(spec: dict, rng: random.Random) -> list[Order]:
                         status=status,
                         gross_cents=net + refund,
                         refund_cents=refund,
-                        loaded_at=ordered_at + timedelta(minutes=rng.randint(2, 90)),
+                        loaded_at=loaded_at,
                     )
                 )
     return orders
@@ -163,7 +171,10 @@ def write_raw(db_path: Path, spec: dict, orders: list[Order], observed_at: datet
             [
                 (sid, old_code(sid), f"Store {sid:02d}", regions[sid % len(regions)])
                 for sid in range(1, spec["store_count"] + 1)
-            ],
+            ]
+            # A store registered twice in the dimension (same id and code): a JOIN on it fans out.
+            + [(sid, old_code(sid), f"Store {sid:02d} (registered twice)", regions[sid % len(regions)])
+               for sid in spec.get("duplicate_store_rows", [])],
         )
         con.execute(
             """create table raw.orders (
@@ -295,7 +306,7 @@ def build_case(spec_path: Path, cases_dir: Path = CASES, solutions_dir: Path = S
     case_dir.mkdir(parents=True)
     db_path = case_dir / "snapshot.duckdb"
 
-    orders = generate_orders(spec, rng)
+    orders = generate_orders(spec, rng, observed_at)
     write_raw(db_path, spec, orders, observed_at)  # control totals recorded here, before dbt
     run_dbt(db_path, spec, case_dir)
     write_case_json(case_dir, spec, observed_at)

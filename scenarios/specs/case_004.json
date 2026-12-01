@@ -1,29 +1,96 @@
 {
   "case_id": "case_004",
+  "split": "dev",
+  "family": "join_key_plus_source",
   "seed": 4404,
   "description": "Demo, two causes. Baseline EUR 100,000; the source itself recorded EUR 93,000 on the current day (EUR 7,000 real decrease). Stores 8-10 were re-coded on 2026-11-28 and the int model switched its JOIN key to store_code the same day, dropping their EUR 11,000 of current-day orders. Dashboard: EUR 82,000. Expected: EUR 11,000 pipeline (JOIN key), EUR 7,000 source.",
   "metric": "daily_net_revenue",
-  "periods": {"baseline": "2026-11-23", "current": "2026-11-30"},
+  "periods": {
+    "baseline": "2026-11-23",
+    "current": "2026-11-30"
+  },
   "observed_at": "2026-12-01T07:00:00+02:00",
   "store_count": 10,
-  "recoded_stores": {"store_ids": [8, 9, 10], "effective_date": "2026-11-28"},
+  "recoded_stores": {
+    "store_ids": [
+      8,
+      9,
+      10
+    ],
+    "effective_date": "2026-11-28"
+  },
   "days": [
-    {"date": "2026-11-23", "segments": [{"store_ids": [1,2,3,4,5,6,7,8,9,10], "net_cents": 10000000}]},
-    {"date": "2026-11-30", "segments": [
-      {"store_ids": [1,2,3,4,5,6,7], "net_cents": 8200000},
-      {"store_ids": [8,9,10], "net_cents": 1100000}
-    ]}
+    {
+      "date": "2026-11-23",
+      "segments": [
+        {
+          "store_ids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "net_cents": 10000000
+        }
+      ]
+    },
+    {
+      "date": "2026-11-30",
+      "segments": [
+        {
+          "store_ids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "net_cents": 8200000
+        },
+        {
+          "store_ids": [
+            8,
+            9,
+            10
+          ],
+          "net_cents": 1100000
+        }
+      ]
+    }
   ],
   "source_control": true,
   "changes": [
-    {"model": "int_orders_with_store", "after": "store_code_key", "deployed_at": "2026-11-30T15:10:00+02:00"}
+    {
+      "model": "int_orders_with_store",
+      "after": "store_code_key",
+      "deployed_at": "2026-11-30T15:10:00+02:00"
+    }
   ],
-  "expected_alert": {"baseline_cents": 10000000, "observed_cents": 8200000},
+  "expected_alert": {
+    "baseline_cents": 10000000,
+    "observed_cents": 8200000
+  },
   "solution": {
     "diagnosis": "pipeline_join_change+source_change",
     "causes": [
-      {"claim_type": "pipeline_join_change", "stage": "int_orders_with_store", "amount_cents": -1100000},
-      {"claim_type": "source_change", "stage": "source", "amount_cents": -700000}
+      {
+        "claim_type": "pipeline_join_change",
+        "stage": "int_orders_with_store",
+        "amount_cents": -1100000
+      },
+      {
+        "claim_type": "source_change",
+        "stage": "source",
+        "amount_cents": -700000
+      }
     ],
     "unexplained_cents": 0,
     "red_herrings": [],
