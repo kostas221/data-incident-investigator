@@ -127,11 +127,34 @@ def test_cli_replays_an_openai_transcript(built, tmp_path, monkeypatch):
     (["--live", "--model", "some-model", "KEY"], "--price-in"),
     (["--live", "--model", "some-model", "KEY", "--price-in", "1"], "both --price-in and --price-out"),
 ])
-def test_live_openai_run_refuses_to_start_without_model_key_or_prices(built, monkeypatch, argv, message):
+def test_live_openai_run_refuses_to_start_without_model_key_or_prices(built, monkeypatch, tmp_path, argv, message):
     cases, _ = built
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    empty_env = tmp_path / "empty.env"  # never pick up a real .env from the machine running the tests
+    empty_env.write_text("", encoding="utf-8")
     if "KEY" in argv:
         argv = [a for a in argv if a != "KEY"]
         monkeypatch.setenv("OPENAI_API_KEY", "test-not-a-real-key")
     with pytest.raises(SystemExit, match=message):
-        cli.main([str(cases / "case_001"), *argv])
+        cli.main([str(cases / "case_001"), *argv, "--env-file", str(empty_env)])
+
+
+def test_env_file_is_read_without_overriding(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text(
+        "# keys\n"
+        'export OPENAI_API_KEY="sk-test-from-file"\n'
+        "OTHER_VAR='x y'\n"
+        "ALREADY=from-file\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OTHER_VAR", raising=False)
+    monkeypatch.setenv("ALREADY", "from-shell")
+    assert cli.load_env_file(env) == env
+    import os
+    assert os.environ["OPENAI_API_KEY"] == "sk-test-from-file"
+    assert os.environ["OTHER_VAR"] == "x y"
+    assert os.environ["ALREADY"] == "from-shell"
+    with pytest.raises(SystemExit):
+        cli.load_env_file(tmp_path / "missing.env")

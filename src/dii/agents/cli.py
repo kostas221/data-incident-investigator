@@ -4,7 +4,9 @@
     uv run dii-agent cases/case_001 --live --provider anthropic        # claude-opus-5-5, built-in prices
     uv run dii-agent cases/case_001 --replay runs/case_001/single_agent/<run>/transcript.json
 
-Keys come from the environment: OPENAI_API_KEY or ANTHROPIC_API_KEY. Prices are USD per million
+Keys come from the environment (OPENAI_API_KEY or ANTHROPIC_API_KEY) or from a .env file: --env-file,
+else the first of ./.env, <repo>/.env, <repo>/../.env. Variables already set are not overridden,
+and values are never printed. Prices are USD per million
 tokens; without them the dollar limit cannot be enforced, so a live run refuses to start.
 
 Writes runs/<case_id>/single_agent/<label>/: transcript.json, run.json, report.json, evaluation.json,
@@ -26,6 +28,31 @@ from dii.claims import evaluate, eur, render
 from dii.evidence import Investigation
 from dii.grading import grade, load_solution
 from dii.tools import TOOL_SPECS
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+def load_env_file(explicit: Path | None = None) -> Path | None:
+    """Minimal .env reader: KEY=value lines, optional `export`, optional quotes, # comments."""
+    candidates = [explicit] if explicit else [Path.cwd() / ".env", REPO / ".env", REPO.parent / ".env"]
+    for path in candidates:
+        if path is None or not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.removeprefix("export ").strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if key and key not in os.environ:
+                os.environ[key] = value
+        return path
+    if explicit:
+        raise SystemExit(f"--env-file {explicit} does not exist")
+    return None
 
 
 def save_run(out: Path, inv: Investigation, run, budget: Budget, report, ev, graded: dict | None) -> None:
@@ -74,6 +101,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--out", type=Path, default=Path("runs"))
     parser.add_argument("--label", help="run directory name (default: UTC timestamp)")
     parser.add_argument("--solutions", type=Path, default=Path("solutions"), help="for grading only")
+    parser.add_argument("--env-file", type=Path, help="file with API keys (default: search for .env)")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -87,6 +115,9 @@ def main(argv: list[str] | None = None) -> None:
 
     recorded = None
     if args.live:
+        env_path = load_env_file(args.env_file)
+        if env_path:
+            print(f"   keys read from {env_path}")
         model = args.model or DEFAULT_MODELS[args.provider]
         if model is None:
             raise SystemExit(f"Give --model for provider {args.provider}.")
