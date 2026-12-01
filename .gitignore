@@ -10,3 +10,7 @@ dbt_project/logs/
 *.duckdb
 *.duckdb.wal
 runs/
+
+# API keys
+.env
+.env.*
