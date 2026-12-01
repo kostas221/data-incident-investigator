@@ -8,6 +8,7 @@ rejects claims the evidence does not support.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -152,6 +153,21 @@ def _parse_claims(payload: dict) -> list[Claim]:
     return out
 
 
+def _describe_error(e: BaseException) -> str:
+    """The SDK error plus its underlying causes: "Connection error" alone says nothing useful."""
+    parts, seen, x = [f"{type(e).__name__}: {e}"], set(), e.__cause__ or e.__context__
+    while x is not None and id(x) not in seen:
+        seen.add(id(x))
+        part = f"caused by {type(x).__name__}: {str(x)[:300]}"
+        if part not in parts:
+            parts.append(part)
+        x = x.__cause__ or x.__context__
+    # Errors about the Authorization header quote the key itself; it must never reach logs or run.json.
+    text = " | ".join(parts)
+    text = re.sub(r"(Bearer\s+)[^\s'\"|]+", r"\1<redacted>", text)
+    return re.sub(r"\b(sk-|sk_)[A-Za-z0-9_\-]{4,}", r"\1<redacted>", text)
+
+
 def _content(out) -> str:
     return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
 
@@ -175,7 +191,7 @@ def run_single_agent(inv: Investigation, llm, budget: Budget, max_turns: int = 2
             run.stop, run.stop_detail = "budget_exhausted", str(e)
             break
         except llm.api_errors as e:
-            run.stop, run.stop_detail = "api_error", f"{type(e).__name__}: {e}"
+            run.stop, run.stop_detail = "api_error", _describe_error(e)
             break
         turn = chat.parse(raw)
         run.turns += 1
