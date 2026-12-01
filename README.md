@@ -12,7 +12,7 @@ uv run dii-build                                  # χτίζει cases/case_001 
 uv run dii-check cases/case_001 cases/case_002    # έλεγχοι, ισχυρισμοί, αξιολόγηση, αναφορά
 uv run dii-check cases/case_001 --save runs       # + report.json, evaluation.json, evidence/*.json
 uv run dii-evidence ev_6d6382da61a6001d --replay  # άνοιγμα και αναπαραγωγή ενός αποδεικτικού
-uv run dii-agent cases/case_001 --live --max-cost-usd 0.50   # single agent (χρειάζεται ANTHROPIC_API_KEY)
+uv run dii-agent cases/case_001 --live --model <μοντέλο> --price-in <$> --price-out <$>   # single agent, OPENAI_API_KEY
 uv run pytest
 ```
 

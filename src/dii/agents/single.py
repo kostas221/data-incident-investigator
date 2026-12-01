@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dii.agents.llm import Budget, BudgetExhausted
+from dii.agents.llm import FORMATS, Budget, BudgetExhausted, ToolResult
 from dii.claims import CLAIM_TYPES, Claim, Report
 from dii.evidence import STAGES, Investigation
 from dii.tools import TOOL_SPECS, Toolbox
@@ -117,7 +117,7 @@ class AgentRun:
     tool_calls: list[dict] = field(default_factory=list)
     submitted_claims: list[dict] | None = None
     notes: str | None = None
-    transcript: list[dict] = field(default_factory=list)  # [{"response": ..., "tool_results": [...]}]
+    transcript: list[dict] = field(default_factory=list)  # [{"response": raw, "tool_results": [{id, content, is_error}]}]
 
     def summary(self, budget: Budget) -> dict:
         return {
@@ -152,24 +152,17 @@ def _parse_claims(payload: dict) -> list[Claim]:
     return out
 
 
-def _result(tool_use_id: str, content, is_error: bool = False) -> dict:
-    text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, default=str)
-    block = {"type": "tool_result", "tool_use_id": tool_use_id, "content": text}
-    if is_error:
-        block["is_error"] = True
-    return block
+def _content(out) -> str:
+    return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
 
 
 def run_single_agent(inv: Investigation, llm, budget: Budget, max_turns: int = 25) -> tuple[Report, AgentRun]:
     toolbox = Toolbox(inv)
-    tools = [*TOOL_SPECS, SUBMIT_TOOL]
-    system = system_prompt()
-    messages: list[dict] = [{"role": "user", "content": alert_message(inv.case)}]
+    chat = FORMATS[llm.provider](system_prompt(), [*TOOL_SPECS, SUBMIT_TOOL])
+    chat.add_user(alert_message(inv.case))
     run = AgentRun(case_id=inv.case["case_id"], llm=llm.describe())
     claims: list[Claim] = []
     nudged = False
-
-    import anthropic  # only for its exception types; replay never raises them
 
     while True:
         if run.turns >= max_turns:
@@ -177,62 +170,63 @@ def run_single_agent(inv: Investigation, llm, budget: Budget, max_turns: int = 2
             break
         try:
             budget.check()
-            response = llm.create(system=system, tools=tools, messages=messages)
+            raw = llm.create(chat.request())
         except BudgetExhausted as e:
             run.stop, run.stop_detail = "budget_exhausted", str(e)
             break
-        except anthropic.APIError as e:
+        except llm.api_errors as e:
             run.stop, run.stop_detail = "api_error", f"{type(e).__name__}: {e}"
             break
+        turn = chat.parse(raw)
         run.turns += 1
-        budget.usage.add(response)
-        record = {"response": response, "tool_results": []}
+        budget.usage.add(turn)
+        record = {"response": raw, "tool_results": []}
         run.transcript.append(record)
 
-        stop_reason = response.get("stop_reason")
-        if stop_reason in ("refusal", "max_tokens"):
-            run.stop, run.stop_detail = stop_reason, json.dumps(response.get("stop_details"))
+        if turn.stop in ("refusal", "max_tokens"):
+            run.stop, run.stop_detail = turn.stop, turn.stop_detail
             break
-        content = response.get("content", [])
-        messages.append({"role": "assistant", "content": content})
-        tool_uses = [b for b in content if b.get("type") == "tool_use"]
+        chat.add_assistant(raw)
 
-        if not tool_uses:
+        if not turn.tool_calls:
             if nudged:
                 run.stop = "no_submission"
                 break
             nudged = True
-            messages.append({"role": "user", "content": "You have not submitted a report. Call submit_report "
-                             "now with the claims your evidence supports (an empty list is allowed)."})
+            chat.add_user("You have not submitted a report. Call submit_report now with the claims your "
+                          "evidence supports (an empty list is allowed).")
             continue
 
         results, submitted = [], False
-        for tu in tool_uses:
-            name, args = tu.get("name"), tu.get("input") or {}
-            if name == SUBMIT_TOOL["name"]:
-                if submitted or run.submitted_claims is not None:
-                    results.append(_result(tu["id"], "A report was already submitted.", is_error=True))
+        for tc in turn.tool_calls:
+            if tc.input_error:
+                results.append(ToolResult(tc.id, f"Invalid arguments for {tc.name}: {tc.input_error}", True))
+                run.tool_calls.append({"tool": tc.name, "input": None, "status": "invalid_arguments"})
+                continue
+            if tc.name == SUBMIT_TOOL["name"]:
+                if submitted:
+                    results.append(ToolResult(tc.id, "A report was already submitted.", True))
                     continue
                 try:
-                    claims = _parse_claims(args)
+                    claims = _parse_claims(tc.input)
                 except ValueError as e:
-                    results.append(_result(tu["id"], f"Invalid report: {e}. Fix it and call submit_report again.",
-                                           is_error=True))
+                    results.append(ToolResult(tc.id, f"Invalid report: {e}. Fix it and call submit_report again.",
+                                              True))
                     continue
-                run.submitted_claims, run.notes, submitted = args.get("claims"), args.get("notes"), True
-                results.append(_result(tu["id"], "Report received. The investigation is closed."))
+                run.submitted_claims, run.notes, submitted = tc.input.get("claims"), tc.input.get("notes"), True
+                results.append(ToolResult(tc.id, "Report received. The investigation is closed."))
                 continue
             try:
-                out = toolbox.call(name, args)
+                out = toolbox.call(tc.name, tc.input)
             except TypeError as e:
-                results.append(_result(tu["id"], f"Invalid arguments for {name}: {e}", is_error=True))
-                run.tool_calls.append({"tool": name, "input": args, "status": "invalid_arguments"})
+                results.append(ToolResult(tc.id, f"Invalid arguments for {tc.name}: {e}", True))
+                run.tool_calls.append({"tool": tc.name, "input": tc.input, "status": "invalid_arguments"})
                 continue
-            run.tool_calls.append({"tool": name, "input": args, "status": out["status"],
+            run.tool_calls.append({"tool": tc.name, "input": tc.input, "status": out["status"],
                                    "evidence_ids": out["evidence_ids"]})
-            results.append(_result(tu["id"], out, is_error=out["status"] == "error"))
-        record["tool_results"] = results
-        messages.append({"role": "user", "content": results})
+            results.append(ToolResult(tc.id, _content(out), out["status"] == "error"))
+        record["tool_results"] = [r.to_json() for r in results]
+        chat.add_tool_results(results)
         if submitted:
             run.stop = "submitted"
             break
