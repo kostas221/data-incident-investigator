@@ -20,9 +20,15 @@ CLAIM_TYPES = EXPLAINING | {"insufficient_evidence"}
 
 @dataclass
 class Claim:
+    """`amount_cents=None` lets the evaluator compute the amount from the cited evidence.
+
+    Agents submit claims without amounts; the code that checks the claim also does the arithmetic.
+    A stated amount must match the computed one exactly.
+    """
+
     claim_type: str
     stage: str
-    amount_cents: int
+    amount_cents: int | None
     evidence_ids: list[str]
     missing_observation: str | None = None
     compatible_explanations: list[str] = field(default_factory=list)
@@ -104,6 +110,10 @@ def _one(evs: list[Evidence], kind: str, stage: str) -> Evidence:
 
 
 def _amount(claim: Claim, expected: int, how: str) -> None:
+    """Check a stated amount, or fill in the computed one. Always the last check of a proof."""
+    if claim.amount_cents is None:
+        claim.amount_cents = expected
+        return
     _need(claim.amount_cents == expected,
           f"amount {claim.amount_cents} != {expected} ({how})")
 

@@ -12,8 +12,11 @@ uv run dii-build                                  # χτίζει cases/case_001 
 uv run dii-check cases/case_001 cases/case_002    # έλεγχοι, ισχυρισμοί, αξιολόγηση, αναφορά
 uv run dii-check cases/case_001 --save runs       # + report.json, evaluation.json, evidence/*.json
 uv run dii-evidence ev_6d6382da61a6001d --replay  # άνοιγμα και αναπαραγωγή ενός αποδεικτικού
+uv run dii-agent cases/case_001 --live --max-cost-usd 0.50   # single agent (χρειάζεται ANTHROPIC_API_KEY)
 uv run pytest
 ```
+
+Ο single agent (αρχιτεκτονική Α) περιγράφεται στο [docs/single_agent.md](docs/single_agent.md). Χρησιμοποιεί τα ίδια εργαλεία. Υποβάλλει ισχυρισμούς χωρίς ποσά, ο κώδικας υπολογίζει τα ποσά και ο αξιολογητής κρίνει τους ισχυρισμούς. Κάθε run καταγράφεται και αναπαράγεται χωρίς API key (`--replay`).
 
 Το `dii-check` χρησιμοποιεί τα έξι εργαλεία έρευνας ([docs/tools.md](docs/tools.md)) μέσω του ντετερμινιστικού investigator ([src/dii/baseline.py](src/dii/baseline.py)). Κάθε παρατήρηση του καταγράφεται με `evidence_id`. Από τις παρατηρήσεις γράφει ισχυρισμούς, τους περνά από τον αξιολογητή ([src/dii/claims.py](src/dii/claims.py)) και παράγει την πρόζα μόνο από όσους έγιναν δεκτοί. Τι θεωρείται επαρκής απόδειξη περιγράφεται στο [docs/evidence_rules.md](docs/evidence_rules.md).
 
@@ -44,6 +47,8 @@ src/dii/evidence_cli.py       CLI dii-evidence: άνοιγμα και replay ε�
 src/dii/claims.py             Claim, Report, evaluate (κανόνες αποδοχής), render (πρόζα)
 src/dii/baseline.py           ντετερμινιστικός investigator (το baseline για τους agents)
 src/dii/checks.py             CLI dii-check
+src/dii/grading.py            βαθμολόγηση έναντι της λύσης: διάγνωση και αποδείξεις χωριστά
+src/dii/agents/               single agent: llm.py (live/replay, budget), single.py (loop), cli.py (dii-agent)
 src/dii/snapshot.py           ανάγνωση read-only, απόδοση ref()/source()
 ```
 

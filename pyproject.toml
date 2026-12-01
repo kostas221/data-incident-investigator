@@ -4,6 +4,7 @@ version = "0.0.1"
 description = "Explains why a metric moved: source change vs pipeline change, with evidence."
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "anthropic>=2.15.0",
     # dbt v2 bundles its own DuckDB driver (storage format <= v1.4).
     # Python DuckDB 2.x writes snapshots with storage_compatibility_version=v1.4.0 so both can read them.
     "dbt==2.0.13",
@@ -16,6 +17,7 @@ dependencies = [
 dii-build = "dii.builder:main"
 dii-check = "dii.checks:main"
 dii-evidence = "dii.evidence_cli:main"
+dii-agent = "dii.agents.cli:main"
 
 [dependency-groups]
 dev = ["pytest==9.2.0"]
