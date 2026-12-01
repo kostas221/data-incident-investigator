@@ -1,0 +1,8 @@
+name: dii
+version: '0.0.1'
+profile: dii
+model-paths: ["models"]
+
+models:
+  dii:
+    +materialized: table
