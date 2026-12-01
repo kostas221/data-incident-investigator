@@ -47,6 +47,10 @@ def load_env_file(explicit: Path | None = None) -> Path | None:
             value = value.strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
                 value = value[1:-1]
+            if value != value.strip():
+                # A stray space inside the quotes breaks the Authorization header ("Connection error").
+                print(f"   warning: removed spaces around the value of {key} in {path}")
+                value = value.strip()
             if key and key not in os.environ:
                 os.environ[key] = value
         return path

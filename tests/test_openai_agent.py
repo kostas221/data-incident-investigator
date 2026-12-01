@@ -158,3 +158,27 @@ def test_env_file_is_read_without_overriding(tmp_path, monkeypatch):
     assert os.environ["ALREADY"] == "from-shell"
     with pytest.raises(SystemExit):
         cli.load_env_file(tmp_path / "missing.env")
+
+
+def test_env_value_with_stray_space_is_trimmed(tmp_path, monkeypatch, capsys):
+    env = tmp_path / ".env"
+    env.write_text('OPENAI_API_KEY="sk-test-trailing-space "\n', encoding="utf-8")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    cli.load_env_file(env)
+    import os
+    assert os.environ["OPENAI_API_KEY"] == "sk-test-trailing-space"
+    out = capsys.readouterr().out
+    assert "removed spaces" in out and "sk-test" not in out
+
+
+def test_connection_error_shows_cause_but_never_the_key():
+    from dii.agents.single import _describe_error
+
+    try:
+        try:
+            raise ValueError("Illegal header value b'Bearer sk-proj-SECRETVALUE123 '")
+        except ValueError as inner:
+            raise ConnectionError("Connection error.") from inner
+    except ConnectionError as e:
+        text = _describe_error(e)
+    assert "Illegal header value" in text and "SECRETVALUE" not in text and "<redacted>" in text
