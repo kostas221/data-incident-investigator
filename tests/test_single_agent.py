@@ -46,7 +46,7 @@ def ids(case_dir, fn):
 def run(case_dir, responses, solutions, **budget):
     with Investigation(case_dir) as inv:
         b = Budget(**budget)
-        report, agent = run_single_agent(inv, ReplayLLM(responses, label="scripted"), b)
+        report, agent = run_single_agent(inv, ReplayLLM(responses, provider="anthropic", label="scripted"), b)
         ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
         g = grade(ev, load_solution(solutions, inv.case["case_id"]))
     return agent, ev, g, b
@@ -225,7 +225,7 @@ def test_cli_replays_a_recorded_run_without_api_key(built, tmp_path, monkeypatch
     ]
     with Investigation(cases / "case_002") as inv:
         b = Budget()
-        report, agent = run_single_agent(inv, ReplayLLM(responses, label="scripted"), b)
+        report, agent = run_single_agent(inv, ReplayLLM(responses, provider="anthropic", label="scripted"), b)
         ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
         cli.save_run(tmp_path / "original", inv, agent, b, report, ev, None)
 
@@ -245,7 +245,7 @@ def test_cli_live_without_key_explains_what_to_do(built, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     with pytest.raises(SystemExit, match="ANTHROPIC_API_KEY"):
-        cli.main([str(cases / "case_001"), "--live"])
+        cli.main([str(cases / "case_001"), "--live", "--provider", "anthropic"])
 
 
 @pytest.mark.parametrize("case_id", ["case_001", "case_002", "case_003"])

@@ -10,6 +10,7 @@ dependencies = [
     "dbt==2.0.13",
     "duckdb==2.0.1",
     # DuckDB's Python client needs IANA zones on Windows (Europe/Athens).
+    "openai>=3.61.0",
     "tzdata>=2026.6",
 ]
 

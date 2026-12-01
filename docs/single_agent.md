@@ -7,22 +7,35 @@
 | Αρχείο | Περιεχόμενο |
 |---|---|
 | [src/dii/agents/single.py](../src/dii/agents/single.py) | prompt, εργαλείο `submit_report`, loop |
-| [src/dii/agents/llm.py](../src/dii/agents/llm.py) | `LiveLLM` (Claude API), `ReplayLLM`, `Budget`, κόστος |
+| [src/dii/agents/llm.py](../src/dii/agents/llm.py) | formats ανά πάροχο (`OpenAIFormat`, `AnthropicFormat`), `LiveOpenAILLM`, `LiveAnthropicLLM`, `ReplayLLM`, `Budget`, κόστος |
 | [src/dii/agents/cli.py](../src/dii/agents/cli.py) | `dii-agent` |
 | [src/dii/grading.py](../src/dii/grading.py) | βαθμολόγηση έναντι της λύσης, που ο agent δεν βλέπει ποτέ |
 
+## Πάροχοι
+
+Το loop δεν εξαρτάται από τον πάροχο. Ένα *format* κρατά τη συζήτηση στη μορφή του παρόχου και μετατρέπει κάθε απόκριση σε ουδέτερο `Turn`, με κείμενο, κλήσεις εργαλείων, λόγο διακοπής και tokens.
+
+| `--provider` | API | Κλειδί | Μοντέλο | Τιμές |
+|---|---|---|---|---|
+| `openai` (προεπιλογή) | Chat Completions | `OPENAI_API_KEY` | **υποχρεωτικό** `--model` | **υποχρεωτικές** `--price-in`, `--price-out` (USD ανά εκατ. tokens, από τη σελίδα τιμών της OpenAI) |
+| `anthropic` | Messages API | `ANTHROPIC_API_KEY` | `claude-opus-5-5` | ενσωματωμένες |
+
+Χωρίς τιμές δεν μπορεί να επιβληθεί το όριο δαπάνης. Γι' αυτό ένα live run χωρίς τιμές αρνείται να ξεκινήσει. Το `--price-cached` είναι η τιμή για τα cached input tokens. Αν δεν δοθεί, χρησιμοποιείται η τιμή του `--price-in`, που είναι ασφαλές άνω όριο. Για μοντέλα reasoning της OpenAI, το `--effort` στέλνεται ως `reasoning_effort`. Αν δεν δοθεί, δεν στέλνεται.
+
+**Για δίκαιη σύγκριση αρχιτεκτονικών, όλη η αξιολόγηση γίνεται με έναν πάροχο και ένα μοντέλο.**
+
 ## Εκτέλεση
 
-Το live run χρειάζεται κλειδί και κοστίζει. Το όριο δαπάνης ισχύει για όλο το run:
+Το live run κοστίζει. Το όριο δαπάνης ισχύει για όλο το run. Σε Git Bash:
 
-```powershell
-$env:ANTHROPIC_API_KEY = "<το κλειδί σου>"
-uv run dii-agent cases/case_001 --live --max-cost-usd 0.50
+```bash
+export OPENAI_API_KEY="sk-..."
+uv run dii-agent cases/case_001 --live --model <μοντέλο> --price-in <$/1M input> --price-out <$/1M output> --max-cost-usd 0.50
 ```
 
-Η αναπαραγωγή ενός καταγεγραμμένου run δεν χρειάζεται κλειδί και δεν κοστίζει:
+Η αναπαραγωγή ενός καταγεγραμμένου run δεν χρειάζεται κλειδί και δεν κοστίζει. Ο πάροχος και οι τιμές διαβάζονται από την καταγραφή:
 
-```powershell
+```bash
 uv run dii-agent cases/case_001 --replay runs/case_001/single_agent/<run>/transcript.json
 ```
 
@@ -37,10 +50,10 @@ uv run dii-agent cases/case_001 --replay runs/case_001/single_agent/<run>/transc
 
 | Ρύθμιση | Προεπιλογή | Γιατί |
 |---|---|---|
-| Μοντέλο | `claude-opus-5-5` (`--model`) | Το ίδιο μοντέλο σε όλες τις αρχιτεκτονικές |
-| Effort | `high` (`--effort`) | Η διάγνωση απαιτεί κρίση. Το `medium` (προεπιλογή του Opus 5.5) θα μετρηθεί στα περιστατικά ανάπτυξης |
-| Prompt caching | αυτόματο (`cache_control`) | Το loop ξαναστέλνει κάθε φορά το ίδιο, μεγαλύτερο πρόθεμα |
-| Fallbacks | `fallbacks: "default"` | Αν το μοντέλο αρνηθεί για λόγους ασφάλειας, το αίτημα ξανατρέχει σε fallback μοντέλο. Το `run.json` καταγράφει τα μοντέλα που απάντησαν, ώστε να φαίνεται αν ένα run δεν έγινε με το ίδιο μοντέλο |
+| Μοντέλο | `--model` | Το ίδιο μοντέλο σε όλες τις αρχιτεκτονικές |
+| Effort | `--effort` | Anthropic: `high` ως προεπιλογή. OpenAI: `reasoning_effort` μόνο όταν δοθεί |
+| Prompt caching | Anthropic: αυτόματο (`cache_control`). OpenAI: αυτόματο από τον πάροχο | Το loop ξαναστέλνει κάθε φορά το ίδιο, μεγαλύτερο πρόθεμα |
+| Fallbacks (μόνο Anthropic) | `fallbacks: "default"` | Αν το μοντέλο αρνηθεί για λόγους ασφάλειας, το αίτημα ξανατρέχει σε fallback μοντέλο. Το `run.json` καταγράφει τα μοντέλα που απάντησαν |
 | Όρια ανά run | 150.000 tokens, $1,00, 25 γύροι | Ίδια όρια για όλες τις αρχιτεκτονικές. Μετρούν και τα cached tokens |
 
 Αν ξεπεραστεί ένα όριο, το run σταματά με `budget_exhausted`. Ό,τι δεν έχει υποβληθεί δεν εξηγεί τίποτα και μένει ως ανεξήγητο υπόλοιπο.
@@ -69,4 +82,6 @@ uv run dii-agent cases/case_001 --replay runs/case_001/single_agent/<run>/transc
 
 Ο ντετερμινιστικός investigator λύνει και τα τρία (`3/3`) και είναι το baseline.
 
-**Δεν έχει ελεγχθεί ακόμη:** ένα live run απέναντι στο API. Δεν υπήρχε κλειδί στο περιβάλλον όπου γράφτηκε ο κώδικας. Το πρώτο live run είναι και η πρώτη πραγματική μέτρηση κόστους ανά περιστατικό.
+Τα tests καλύπτουν και τα δύο formats ([tests/test_openai_agent.py](../tests/test_openai_agent.py)): invalid JSON στα ορίσματα, `refusal`, `finish_reason: length`, κόστος με cached tokens και replay.
+
+**Δεν έχει ελεγχθεί ακόμη:** ένα live run απέναντι σε οποιονδήποτε πάροχο. Δεν υπήρχε κλειδί στο περιβάλλον όπου γράφτηκε ο κώδικας. Το πρώτο live run είναι και η πρώτη πραγματική μέτρηση κόστους ανά περιστατικό.
