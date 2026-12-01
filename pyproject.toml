@@ -15,6 +15,7 @@ dependencies = [
 [project.scripts]
 dii-build = "dii.builder:main"
 dii-check = "dii.checks:main"
+dii-evidence = "dii.evidence_cli:main"
 
 [dependency-groups]
 dev = ["pytest==9.2.0"]
@@ -28,3 +29,7 @@ testpaths = ["tests"]
 
 [tool.uv.build-backend]
 module-name = "dii"
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"

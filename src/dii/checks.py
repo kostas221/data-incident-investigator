@@ -14,6 +14,35 @@ from dii.baseline import investigate_case
 from dii.claims import evaluate, eur, render
 
 
+def summarize(e) -> str:
+    """One line per evidence record, for humans."""
+    head = f"{e.kind:<18} {e.stage:<22} {e.period or '':<10} {e.status:<7}"
+    if e.status == "error":
+        return f"{head} {e.error}"
+    if e.status == "no_data" and not e.result:
+        return f"{head} missing: {', '.join(e.missing)}"
+    r = e.result
+    if e.kind == "stage_totals":
+        body = "  ".join(f"{k}={eur(v['cents'], False)}" for k, v in r["stages"].items())
+    elif e.kind == "source_totals":
+        control = "n/a" if r["control_cents"] is None else eur(r["control_cents"], False)
+        body = f"control={control}  loaded={eur(r['loaded_cents'], False)}"
+    elif e.kind == "version_comparison":
+        body = (f"before={eur(r['before_cents'], False)}  after={eur(r['after_cents'], False)}"
+                f"  effect={eur(r['effect_cents'])}")
+    elif e.kind == "join_inspection":
+        body = f"dropped={r['dropped_count']} rows {eur(r['dropped_cents'], False)}  kept_by={r['kept_by_key_cents']}"
+    elif e.kind == "model_diff":
+        body = f"deployed {r['deployed_at']}  join_only={r['join_only']}  changed_lines={len(r['changed_lines'])}"
+    elif e.kind == "lineage":
+        body = f"parents={[p.split('.')[-1] for p in r['parents']]}  run={r['run']['status'] if r['run'] else None}"
+    else:
+        body = ""
+    if e.missing:
+        body += f"  missing: {', '.join(e.missing)}"
+    return f"{head} {body}"
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Investigate and evaluate built cases.")
     parser.add_argument("cases", nargs="+", type=Path, help="case directories, e.g. cases/case_001")
@@ -28,18 +57,9 @@ def main(argv: list[str] | None = None) -> None:
         ev = evaluate(report, evidence, case, sha)
         print(f"\n== {case['case_id']}  (run {report.run_id[:8]}, snapshot {sha[:12]})")
 
-        print("  1) source agreement")
+        print("  evidence")
         for e in evidence.values():
-            if e.kind == "source_agreement":
-                stages = "  ".join(f"{k}={eur(v, False)}" for k, v in e.result["stages"].items())
-                control = "n/a" if e.result["control_cents"] is None else eur(e.result["control_cents"], False)
-                print(f"     {e.period}: control={control}  {stages}   [{e.evidence_id}]")
-        print("  2) same data, before vs after SQL")
-        for e in evidence.values():
-            if e.kind == "version_comparison":
-                r = e.result
-                print(f"     {e.stage} @ {e.period}: before={eur(r['before_cents'], False)}  "
-                      f"after={eur(r['after_cents'], False)}  effect={eur(r['effect_cents'])}   [{e.evidence_id}]")
+            print(f"     [{e.evidence_id}] {summarize(e)}")
 
         print(f"  evaluation: {ev.status}")
         for v in ev.verdicts:
