@@ -40,7 +40,7 @@ def c(name, **args):
 def run(case_dir, responses, solutions, **budget):
     with Investigation(case_dir) as inv:
         b = Budget(usage=Usage(prices=PRICES), **budget)
-        report, agent = run_single_agent(inv, ReplayLLM(responses, provider="openai", label="scripted"), b)
+        report, agent = run_single_agent(inv, ReplayLLM(responses, provider="openai-chat", label="scripted"), b)
         ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
         g = grade(ev, load_solution(solutions, inv.case["case_id"]))
     return agent, ev, g, b
@@ -57,7 +57,7 @@ def test_case_a_through_openai_format(built):
         completion(c("submit_report", claims=[
             {"claim_type": "pipeline_join_change", "stage": INT, "evidence_ids": [diff, *vcs]}])),
     ], solutions)
-    assert agent.stop == "submitted" and agent.llm["provider"] == "openai"
+    assert agent.stop == "submitted" and agent.llm["provider"] == "openai-chat"
     assert g["success"] and ev.verdicts[0].claim.amount_cents == -1_800_000
     # Cached prompt tokens are counted once, at the cached price.
     u = b.usage
@@ -108,14 +108,14 @@ def test_cli_replays_an_openai_transcript(built, tmp_path, monkeypatch):
     ]
     with Investigation(cases / "case_002") as inv:
         b = Budget(usage=Usage(prices=PRICES))
-        report, agent = run_single_agent(inv, ReplayLLM(responses, provider="openai", label="scripted"), b)
+        report, agent = run_single_agent(inv, ReplayLLM(responses, provider="openai-chat", label="scripted"), b)
         ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
         cli.save_run(tmp_path / "original", inv, agent, b, report, ev, None)
     cli.main([str(cases / "case_002"), "--replay", str(tmp_path / "original" / "transcript.json"),
               "--out", str(tmp_path / "runs"), "--label", "r1", "--solutions", str(solutions)])
     out = tmp_path / "runs" / "case_002" / "single_agent" / "r1"
     run_json = json.loads((out / "run.json").read_text(encoding="utf-8"))
-    assert run_json["llm"]["provider"] == "openai"
+    assert run_json["llm"]["provider"] == "openai-chat"
     assert "identical to the recording" in run_json["stop_detail"]
     assert run_json["usage"]["cost_usd"] == pytest.approx(2 * (1000 * 2.0 + 200 * 8.0) / 1e6)
     assert json.loads((out / "grade.json").read_text(encoding="utf-8"))["success"]
