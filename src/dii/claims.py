@@ -77,7 +77,8 @@ def _need(cond: bool, reason: str) -> None:
         raise _Reject(reason)
 
 
-def _per_period(evs: list[Evidence], report: Report, kind: str, stage: str | None) -> dict[str, Evidence]:
+def _per_period(evs: list[Evidence], report: Report, kind: str, stage: str | None,
+                allow_no_data: bool = False) -> dict[str, Evidence]:
     """Exactly one `kind` evidence per report period, on `stage`; else reject."""
     picked = [e for e in evs if e.kind == kind and (stage is None or e.stage == stage)]
     _need(bool(picked), f"no {kind} evidence" + (f" on stage {stage}" if stage else ""))
@@ -86,10 +87,20 @@ def _per_period(evs: list[Evidence], report: Report, kind: str, stage: str | Non
         _need(e.period in report.periods.values(), f"{kind} evidence {e.evidence_id} is for period {e.period}, "
               f"not one of the report periods {sorted(report.periods.values())}")
         _need(e.period not in by_period, f"two {kind} evidence records for period {e.period}")
+        if not allow_no_data:
+            _need(e.status == "ok", f"{kind} evidence {e.evidence_id} has no data: {', '.join(e.missing)}")
         by_period[e.period] = e
     for name, p in report.periods.items():
         _need(p in by_period, f"no {kind} evidence for the {name} period {p}")
     return by_period
+
+
+def _one(evs: list[Evidence], kind: str, stage: str) -> Evidence:
+    """Exactly one period-independent `kind` evidence on `stage`."""
+    picked = [e for e in evs if e.kind == kind and e.stage == stage]
+    _need(len(picked) == 1, f"need exactly one {kind} evidence on stage {stage}, got {len(picked)}")
+    _need(picked[0].status == "ok", f"{kind} evidence {picked[0].evidence_id} has no data")
+    return picked[0]
 
 
 def _amount(claim: Claim, expected: int, how: str) -> None:
@@ -102,48 +113,53 @@ def _amount(claim: Claim, expected: int, how: str) -> None:
 
 def _source_change(claim: Claim, evs: list[Evidence], r: Report) -> str:
     _need(claim.stage == "source", "source_change must be on stage 'source'")
-    sa = _per_period(evs, r, "source_agreement", None)
-    b, c = sa[r.periods["baseline"]].result, sa[r.periods["current"]].result
+    st = _per_period(evs, r, "source_totals", "source")
+    b, c = st[r.periods["baseline"]].result, st[r.periods["current"]].result
     for p, res in ((r.periods["baseline"], b), (r.periods["current"], c)):
-        _need(res["control_cents"] is not None, f"no independent source total for {p}")
-        _need(res["control_cents"] == res["stages"]["loaded"],
-              f"source ({res['control_cents']}) and load ({res['stages']['loaded']}) disagree on {p}")
+        _need(res["gap_cents"] == 0,
+              f"source ({res['control_cents']}) and load ({res['loaded_cents']}) disagree on {p}")
     _amount(claim, c["control_cents"] - b["control_cents"], "control(current) - control(baseline)")
     return "independent_source_totals"
 
 
 def _load_loss(claim: Claim, evs: list[Evidence], r: Report) -> str:
     _need(claim.stage == "loaded", "load_loss must be on stage 'loaded'")
-    sa = _per_period(evs, r, "source_agreement", None)
-    gaps = {}
-    for p, e in sa.items():
-        _need(e.result["control_cents"] is not None, f"no independent source total for {p}")
-        gaps[p] = e.result["control_cents"] - e.result["stages"]["loaded"]
+    st = _per_period(evs, r, "source_totals", "source")
+    gaps = {p: e.result["gap_cents"] for p, e in st.items()}
     _amount(claim, -(gaps[r.periods["current"]] - gaps[r.periods["baseline"]]), "change in source-load gap")
     return "source_load_gap"
 
 
-def _pipeline_versions(claim: Claim, evs: list[Evidence], r: Report, join_only: bool) -> str:
+def _version_effect(claim: Claim, evs: list[Evidence], r: Report) -> int:
     vc = _per_period(evs, r, "version_comparison", claim.stage)
-    if join_only:
-        for e in vc.values():
-            _need(e.result["join_only"], f"version diff of {claim.stage} is not limited to the join condition")
     effect = vc[r.periods["current"]].result["effect_cents"] - vc[r.periods["baseline"]].result["effect_cents"]
     _need(effect != 0, f"before and after SQL of {claim.stage} agree on the same data")
     _amount(claim, effect, "version effect(current) - version effect(baseline), same data")
-    return "isolated_join_key_change" if join_only else "version_isolation"
+    return effect
+
+
+def _pipeline_change(claim: Claim, evs: list[Evidence], r: Report) -> str:
+    _version_effect(claim, evs, r)
+    return "version_isolation"
+
+
+def _pipeline_key_isolated(claim: Claim, evs: list[Evidence], r: Report) -> str:
+    diff = _one(evs, "model_diff", claim.stage)
+    _need(diff.result["join_only"], f"the SQL diff of {claim.stage} is not limited to the join condition")
+    _version_effect(claim, evs, r)
+    return "isolated_join_key_change"
 
 
 def _pipeline_dropped(claim: Claim, evs: list[Evidence], r: Report) -> str:
-    dr = _per_period(evs, r, "dropped_records", claim.stage)
-    cur = dr[r.periods["current"]].result
+    ji = _per_period(evs, r, "join_inspection", claim.stage)
+    cur = ji[r.periods["current"]].result
     keys = cur["kept_by_key_cents"]
     _need(cur["dropped_cents"] != 0, f"no records dropped in {claim.stage} on {r.periods['current']}")
     _need(any(v == cur["dropped_cents"] for v in keys.values()),
           "no candidate key would have kept all dropped records")
     _need(any(v == 0 for v in keys.values()),
           "no candidate key explains why the records were dropped")
-    effect = -(cur["dropped_cents"] - dr[r.periods["baseline"]].result["dropped_cents"])
+    effect = -(cur["dropped_cents"] - ji[r.periods["baseline"]].result["dropped_cents"])
     _amount(claim, effect, "-(dropped(current) - dropped(baseline))")
     return "identified_dropped_records"
 
@@ -151,10 +167,9 @@ def _pipeline_dropped(claim: Claim, evs: list[Evidence], r: Report) -> str:
 def _pipeline_join_change(claim: Claim, evs: list[Evidence], r: Report) -> str:
     """Two independent valid proofs; either one is enough."""
     failures = []
-    for proof in (lambda: _pipeline_versions(claim, evs, r, join_only=True),
-                  lambda: _pipeline_dropped(claim, evs, r)):
+    for proof in (_pipeline_key_isolated, _pipeline_dropped):
         try:
-            return proof()
+            return proof(claim, evs, r)
         except _Reject as e:
             failures.append(str(e))
     raise _Reject("; ".join(failures))
@@ -164,11 +179,10 @@ def _insufficient(claim: Claim, evs: list[Evidence], r: Report) -> str:
     _need(bool(claim.missing_observation), "insufficient_evidence must name the missing observation")
     _need(len(claim.compatible_explanations) >= 2, "must list the explanations that remain compatible")
     _need(claim.stage == "loaded", "insufficient_evidence (v0) describes the change at stage 'loaded'")
-    sa = _per_period(evs, r, "source_agreement", None)
-    if claim.missing_observation == "source_control.daily_totals":
-        _need(any(e.result["control_cents"] is None for e in sa.values()),
-              "the named observation is not actually missing")
-    loaded = {p: e.result["stages"]["loaded"] for p, e in sa.items()}
+    st = _per_period(evs, r, "source_totals", "source", allow_no_data=True)
+    _need(any(e.status == "no_data" and claim.missing_observation in e.missing for e in st.values()),
+          "the named observation is not actually missing")
+    loaded = {p: e.result["loaded_cents"] for p, e in st.items()}
     _amount(claim, loaded[r.periods["current"]] - loaded[r.periods["baseline"]], "loaded(current) - loaded(baseline)")
     return "named_missing_observation"
 
@@ -176,7 +190,7 @@ def _insufficient(claim: Claim, evs: list[Evidence], r: Report) -> str:
 RULES = {
     "source_change": _source_change,
     "load_loss": _load_loss,
-    "pipeline_change": lambda c, e, r: _pipeline_versions(c, e, r, join_only=False),
+    "pipeline_change": _pipeline_change,
     "pipeline_join_change": _pipeline_join_change,
     "insufficient_evidence": _insufficient,
 }
@@ -213,7 +227,7 @@ def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot
             for eid in claim.evidence_ids:
                 _need(eid in evidence, f"evidence {eid} does not exist")
                 e = evidence[eid]
-                _need(e.status == "ok", f"evidence {eid} failed: {e.error}")
+                _need(e.status != "error", f"evidence {eid} failed: {e.error}")
                 for attr in ("case_id", "run_id", "snapshot_sha256", "metric"):
                     _need(getattr(e, attr) == getattr(report, attr),
                           f"evidence {eid} has {attr}={getattr(e, attr)!r}, report has {getattr(report, attr)!r}")

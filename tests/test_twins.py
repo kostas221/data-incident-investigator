@@ -43,9 +43,9 @@ def test_case_dir_does_not_contain_solution(built):
 def test_case_a_is_pipeline_join_change(built):
     cases, solutions = built
     report, evidence, ev = run(cases / "case_001")
-    cur = by_kind(evidence, "source_agreement")["2026-11-30"]
+    cur = by_kind(evidence, "source_totals")["2026-11-30"]
     # 1) Source agrees with load: the money is not missing before the pipeline.
-    assert cur["control_cents"] == cur["stages"]["loaded"] == 10_000_000
+    assert cur["control_cents"] == cur["loaded_cents"] == 10_000_000 and cur["gap_cents"] == 0
     # 2) Same data: old key recovers EUR 18,000; the same-day fct change is innocent.
     assert by_kind(evidence, "version_comparison", "int_orders_with_store")["2026-11-30"]["effect_cents"] == -1_800_000
     assert by_kind(evidence, "version_comparison", "int_orders_with_store")["2026-11-23"]["effect_cents"] == 0
@@ -61,8 +61,9 @@ def test_case_b_is_source_change(built):
     cases, solutions = built
     report, evidence, ev = run(cases / "case_002")
     for period, expected in (("2026-11-23", 10_000_000), ("2026-11-30", 8_200_000)):
-        t = by_kind(evidence, "source_agreement")[period]
-        assert t["control_cents"] == t["stages"]["loaded"] == t["stages"]["fct_daily_revenue"] == expected
+        t = by_kind(evidence, "source_totals")[period]
+        s = by_kind(evidence, "stage_totals")[period]["stages"]
+        assert t["control_cents"] == t["loaded_cents"] == s["fct_daily_revenue"]["cents"] == expected
     v = by_kind(evidence, "version_comparison", "int_orders_with_store")["2026-11-30"]
     assert v["before_cents"] == v["after_cents"] == 8_200_000
     sol = load(solutions / "case_002.json")

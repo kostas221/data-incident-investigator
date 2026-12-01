@@ -11,10 +11,11 @@ uv sync
 uv run dii-build                                  # χτίζει cases/case_001 και cases/case_002
 uv run dii-check cases/case_001 cases/case_002    # έλεγχοι, ισχυρισμοί, αξιολόγηση, αναφορά
 uv run dii-check cases/case_001 --save runs       # + report.json, evaluation.json, evidence/*.json
+uv run dii-evidence ev_6d6382da61a6001d --replay  # άνοιγμα και αναπαραγωγή ενός αποδεικτικού
 uv run pytest
 ```
 
-Το `dii-check` τρέχει τον ντετερμινιστικό investigator ([src/dii/baseline.py](src/dii/baseline.py)). Κάθε παρατήρηση του καταγράφεται με `evidence_id`. Από τις παρατηρήσεις γράφει ισχυρισμούς, τους περνά από τον αξιολογητή ([src/dii/claims.py](src/dii/claims.py)) και παράγει την πρόζα μόνο από όσους έγιναν δεκτοί. Τι θεωρείται επαρκής απόδειξη περιγράφεται στο [docs/evidence_rules.md](docs/evidence_rules.md).
+Το `dii-check` χρησιμοποιεί τα έξι εργαλεία έρευνας ([docs/tools.md](docs/tools.md)) μέσω του ντετερμινιστικού investigator ([src/dii/baseline.py](src/dii/baseline.py)). Κάθε παρατήρηση του καταγράφεται με `evidence_id`. Από τις παρατηρήσεις γράφει ισχυρισμούς, τους περνά από τον αξιολογητή ([src/dii/claims.py](src/dii/claims.py)) και παράγει την πρόζα μόνο από όσους έγιναν δεκτοί. Τι θεωρείται επαρκής απόδειξη περιγράφεται στο [docs/evidence_rules.md](docs/evidence_rules.md).
 
 ## Τα δίδυμα περιστατικά
 
@@ -37,7 +38,9 @@ dbt_project/                  stg → int (JOIN) → fct
 scenarios/specs/*.json        seed + περιγραφή αλλαγής + γνωστή λύση (είσοδος του builder)
 scenarios/sql_variants/       οι εκδόσεις SQL «after» που αναπτύσσει κάθε περιστατικό
 src/dii/builder.py            scenario builder
-src/dii/evidence.py           Investigation: source_agreement, version_comparison, dropped_records → Evidence
+src/dii/tools.py              τα έξι εργαλεία έρευνας (docs/tools.md)
+src/dii/evidence.py           Investigation: παρατηρήσεις → Evidence (ok / no_data / error, SQL + γραμμές)
+src/dii/evidence_cli.py       CLI dii-evidence: άνοιγμα και replay ενός evidence_id
 src/dii/claims.py             Claim, Report, evaluate (κανόνες αποδοχής), render (πρόζα)
 src/dii/baseline.py           ντετερμινιστικός investigator (το baseline για τους agents)
 src/dii/checks.py             CLI dii-check
