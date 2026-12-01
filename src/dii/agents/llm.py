@@ -15,6 +15,7 @@ For a fair architecture comparison, keep one provider and one model for the whol
 from __future__ import annotations
 
 import json
+import asyncio
 from dataclasses import dataclass, field
 
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": None, "openai-chat": None}  # openai: pass --model
@@ -349,6 +350,20 @@ class LiveAnthropicLLM:
         )
         return response.to_dict()
 
+    async def acreate(self, request: dict) -> dict:
+        """Async variant: cancelling it (worker timeout) cancels the HTTP request."""
+        import anthropic
+
+        loop = asyncio.get_running_loop()
+        if getattr(self, "_aloop", None) is not loop:
+            self._aclient, self._aloop = anthropic.AsyncAnthropic(), loop
+        kwargs = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if self.fallbacks else {}
+        response = await self._aclient.beta.messages.create(
+            model=self.model, max_tokens=self.max_tokens, output_config={"effort": self.effort},
+            cache_control={"type": "ephemeral"}, **request, **kwargs,
+        )
+        return response.to_dict()
+
 
 class LiveOpenAILLM:
     """OpenAI via the Responses API (default) or Chat Completions. Credentials: OPENAI_API_KEY."""
@@ -380,6 +395,23 @@ class LiveOpenAILLM:
                 model=self.model, max_completion_tokens=self.max_output_tokens, **request, **kwargs)
         return response.model_dump(mode="json", exclude_none=True)
 
+    async def acreate(self, request: dict) -> dict:
+        """Async variant: cancelling it (worker timeout) cancels the HTTP request."""
+        import openai
+
+        loop = asyncio.get_running_loop()
+        if getattr(self, "_aloop", None) is not loop:
+            self._aclient, self._aloop = openai.AsyncOpenAI(), loop
+        if self.api == "responses":
+            kwargs = {"reasoning": {"effort": self.reasoning_effort}} if self.reasoning_effort else {}
+            response = await self._aclient.responses.create(
+                model=self.model, max_output_tokens=self.max_output_tokens, **request, **kwargs)
+        else:
+            kwargs = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
+            response = await self._aclient.chat.completions.create(
+                model=self.model, max_completion_tokens=self.max_output_tokens, **request, **kwargs)
+        return response.model_dump(mode="json", exclude_none=True)
+
 
 class ReplayLLM:
     """Returns recorded (or scripted) raw responses in order. No API key, no cost."""
@@ -399,4 +431,11 @@ class ReplayLLM:
         if self.i >= len(self.responses):
             raise RuntimeError(f"{self.label}: no recorded response #{self.i + 1}")
         self.i += 1
-        return self.responses[self.i - 1]
+        response = self.responses[self.i - 1]
+        return {k: v for k, v in response.items() if k != "_delay_s"}
+
+    async def acreate(self, request: dict) -> dict:
+        """A scripted response may carry `_delay_s` to simulate a slow model (timeout tests)."""
+        if self.i < len(self.responses) and self.responses[self.i].get("_delay_s"):
+            await asyncio.sleep(self.responses[self.i]["_delay_s"])
+        return self.create(request)
