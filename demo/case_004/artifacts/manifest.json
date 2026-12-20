@@ -1,0 +1,83 @@
+{
+  "nodes": {
+    "model.dii.fct_daily_revenue": {
+      "name": "fct_daily_revenue",
+      "relation_name": "\"snapshot\".\"main\".\"fct_daily_revenue\"",
+      "config": {
+        "materialized": "table"
+      },
+      "checksum": {
+        "name": "sha256",
+        "checksum": "561081ede6ce00263c1b9e844fcd812ffc3565dcf511f5d0c6c77fd015b5cddd"
+      }
+    },
+    "model.dii.int_orders_with_store": {
+      "name": "int_orders_with_store",
+      "relation_name": "\"snapshot\".\"main\".\"int_orders_with_store\"",
+      "config": {
+        "materialized": "table"
+      },
+      "checksum": {
+        "name": "sha256",
+        "checksum": "422372b85f772798340bbb4eb4fb1a1ae15c40c3d87baaff67b5166c3d23b469"
+      }
+    },
+    "model.dii.stg_orders": {
+      "name": "stg_orders",
+      "relation_name": "\"snapshot\".\"main\".\"stg_orders\"",
+      "config": {
+        "materialized": "table"
+      },
+      "checksum": {
+        "name": "sha256",
+        "checksum": "065d1102adfee5005d3720727c1373a9d944311d78c34da267ff7712b8e3a59a"
+      }
+    },
+    "model.dii.stg_stores": {
+      "name": "stg_stores",
+      "relation_name": "\"snapshot\".\"main\".\"stg_stores\"",
+      "config": {
+        "materialized": "table"
+      },
+      "checksum": {
+        "name": "sha256",
+        "checksum": "ac45e03dc6e39acf5214feb6ff7e6ec5eed8d3d2a001c315296238ad97aa43b2"
+      }
+    }
+  },
+  "parent_map": {
+    "model.dii.fct_daily_revenue": [
+      "model.dii.int_orders_with_store"
+    ],
+    "model.dii.int_orders_with_store": [
+      "model.dii.stg_orders",
+      "model.dii.stg_stores"
+    ],
+    "model.dii.stg_orders": [
+      "source.dii.shop.orders"
+    ],
+    "model.dii.stg_stores": [
+      "source.dii.shop.stores"
+    ],
+    "source.dii.shop.orders": [],
+    "source.dii.shop.stores": []
+  },
+  "child_map": {
+    "model.dii.fct_daily_revenue": [],
+    "model.dii.int_orders_with_store": [
+      "model.dii.fct_daily_revenue"
+    ],
+    "model.dii.stg_orders": [
+      "model.dii.int_orders_with_store"
+    ],
+    "model.dii.stg_stores": [
+      "model.dii.int_orders_with_store"
+    ],
+    "source.dii.shop.orders": [
+      "model.dii.stg_orders"
+    ],
+    "source.dii.shop.stores": [
+      "model.dii.stg_stores"
+    ]
+  }
+}

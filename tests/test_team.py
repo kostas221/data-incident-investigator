@@ -125,6 +125,7 @@ def test_trace_shows_which_finding_triggered_the_recheck(built_team):
     assert "isolate the key change" in recheck["reason"]
     found = {e["finding_id"]: e["seq"] for e in team.trace if e["event"] == "finding"}
     assert all(found[f] < recheck["seq"] for f in recheck["triggered_by"])  # triggered by earlier findings
+    assert all(isinstance(e.get("elapsed_s"), float) and e["elapsed_s"] >= 0 for e in team.trace)
     assert team.trace[-1]["event"] == "submit"
     f2 = next(f for f in team.findings if f["finding_id"] == "F2.pipeline")
     assert f2["status"] == "ok" and f2["tool_calls"][0]["tool"] == "compare_model_versions"

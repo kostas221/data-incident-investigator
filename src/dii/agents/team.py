@@ -21,6 +21,7 @@ import asyncio
 import itertools
 import json
 import operator
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
@@ -196,6 +197,7 @@ class _Team:
         self.run = TeamRun(case_id=inv.case["case_id"], mode=mode, llm=llms["orchestrator"].describe())
         self.claims: list[Claim] = []
         self.seq = itertools.count(1)
+        self.t0 = time.perf_counter()
         orch_tools = [ASSIGN_TOOL, SUBMIT_TOOL] if mode == "dynamic" else [SUBMIT_TOOL]
         self.orch = FORMATS[llms["orchestrator"].provider](orchestrator_system(mode), orch_tools)
         self.orch_turns = 0
@@ -206,7 +208,8 @@ class _Team:
     # -- trace ----------------------------------------------------------------------------------------
 
     def event(self, round_: int, actor: str, event: str, **detail) -> dict:
-        return {"seq": next(self.seq), "round": round_, "actor": actor, "event": event, **detail}
+        return {"seq": next(self.seq), "elapsed_s": round(time.perf_counter() - self.t0, 3),
+                "round": round_, "actor": actor, "event": event, **detail}
 
     # -- workers --------------------------------------------------------------------------------------
 

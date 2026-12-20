@@ -1,0 +1,32 @@
+{
+  "metadata": {
+    "invocation_id": "01a232ef-d169-7662-8377-5f9e286a623f",
+    "generated_at": "2026-12-01T18:48:28.838405600Z"
+  },
+  "results": [
+    {
+      "unique_id": "model.dii.stg_orders",
+      "status": "success",
+      "execution_time": 0.1415121,
+      "message": "Succeeded"
+    },
+    {
+      "unique_id": "model.dii.stg_stores",
+      "status": "success",
+      "execution_time": 0.105251,
+      "message": "Succeeded"
+    },
+    {
+      "unique_id": "model.dii.int_orders_with_store",
+      "status": "success",
+      "execution_time": 0.0422266,
+      "message": "Succeeded"
+    },
+    {
+      "unique_id": "model.dii.fct_daily_revenue",
+      "status": "success",
+      "execution_time": 0.0240596,
+      "message": "Succeeded"
+    }
+  ]
+}

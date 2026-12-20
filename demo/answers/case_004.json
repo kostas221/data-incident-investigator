@@ -1,0 +1,20 @@
+{
+  "case_id": "case_004",
+  "spec": "case_004.json",
+  "diagnosis": "pipeline_join_change+source_change",
+  "causes": [
+    {
+      "claim_type": "pipeline_join_change",
+      "stage": "int_orders_with_store",
+      "amount_cents": -1100000
+    },
+    {
+      "claim_type": "source_change",
+      "stage": "source",
+      "amount_cents": -700000
+    }
+  ],
+  "unexplained_cents": 0,
+  "red_herrings": [],
+  "notify": "analytics engineering for EUR 11,000 (JOIN key); business owner for EUR 7,000 confirmed in the source"
+}

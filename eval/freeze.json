@@ -1,0 +1,22 @@
+{
+  "frozen_at": "2026-12-19T15:50:51.172949+00:00",
+  "prompts": {
+    "single": "ee26dd5cfb5cd8a9aea96568b902c7dbfb89cb44662a254e857ea288bcf54d75",
+    "orchestrator_dynamic": "088dcc05133e0641ad3b5119d1cf7033e63ca2455578d4c8aaa6fc744b34140d",
+    "orchestrator_fixed": "d7a0e6855673618480184b7c7cb9ad8c3c69b69ccfe38bc091bbce0792278263",
+    "worker_data": "5c7875444091b109e01802f7f80479238c47244aaadea797a575e107df26e245",
+    "worker_pipeline": "69e0010fa049158f98a4040c0372d47c5237b21aab8c0fc9002f0d628e164094"
+  },
+  "tools": "a0280bc20d04c1eb439529903f208c282a179aa2939a139193124b372f7e59a2",
+  "files": {
+    "src/dii/claims.py": "aa3f8422e877cecb562f2ef8d6edcbaf15bf69d8b204bb2d7123c62b0a5c7941",
+    "src/dii/evidence.py": "22c8b527678d2182f96efed8c4f4dbe7daa3a05088b9f822eeff05f1435b4f84",
+    "src/dii/tools.py": "30eceebe4c70b28f4ddbf5ab783fa7a0edf911e23c1d09ebc2272d8536165d39",
+    "src/dii/grading.py": "53dab56bd016fac60e2d5a1e984104c46ecd744230856eef4738a4b8357471bf",
+    "src/dii/snapshot.py": "2e8786b142dd20bdac19969b6e3db53b072c2576a6d00d1fa72889195fabd4c7",
+    "src/dii/agents/llm.py": "a3da979070819cfead07a955f21e02ee25b8792d1a9671ed41b9c314cf3a0c0a",
+    "src/dii/agents/single.py": "87b500007a258330c9ae01d229f60003682beae67b1be07eaf5818c4bd4df92e",
+    "src/dii/agents/team.py": "3f3adf808a08c7e532d25ec7e98d8a6d0522ad460d438d5bebda5cbce5ce6a15",
+    "docs/metric_definition.md": "4e3f33f83eac4a4a8285b023a1831fa9f0d10290d5db01cbe28e5f184d1fb16a"
+  }
+}
