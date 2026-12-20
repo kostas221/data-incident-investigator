@@ -57,7 +57,8 @@ A claim the evidence does not support is rejected; rejected claims explain nothi
 
 claim_type             stage                    evidence that proves it
 source_change          "source"                 check_source_totals for both periods: control total equals
-                                                loaded in each period; amount = change in the control total
+                                                loaded in at least one period (a load gap in the other period is a
+                                                separate load_loss); amount = change in the control total
 load_loss              "loaded"                 check_source_totals for both periods; amount = change in
                                                 (control - loaded)
 pipeline_change        a model name             compare_model_versions on that model for both periods:

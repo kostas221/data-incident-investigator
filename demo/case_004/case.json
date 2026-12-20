@@ -1,0 +1,28 @@
+{
+  "case_id": "case_004",
+  "alert": {
+    "metric": "daily_net_revenue",
+    "stage": "fct_daily_revenue",
+    "baseline_period": "2026-11-23",
+    "current_period": "2026-11-30",
+    "baseline_cents": 10000000,
+    "observed_cents": 8200000,
+    "delta_cents": -1800000
+  },
+  "observed_at": "2026-12-01T05:00:00+00:00",
+  "snapshot": "snapshot.duckdb",
+  "run": {
+    "invocation_id": "01a232ef-d169-7662-8377-5f9e286a623f",
+    "dbt_version": "2.0.13",
+    "generated_at": "2026-12-01T18:48:28.838405600Z"
+  },
+  "deployments": [
+    {
+      "model": "int_orders_with_store",
+      "deployed_at": "2026-11-30T15:10:00+02:00",
+      "sql_before": "sql/before/int_orders_with_store.sql",
+      "sql_after": "sql/after/int_orders_with_store.sql"
+    }
+  ],
+  "source_control_available": true
+}

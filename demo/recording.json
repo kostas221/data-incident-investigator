@@ -1,0 +1,362 @@
+{
+  "case_id": "case_004",
+  "architecture": "team_dynamic",
+  "llm": {
+    "provider": "openai",
+    "mode": "live",
+    "model": "gpt-6-luna",
+    "api": "responses",
+    "max_output_tokens": 16000,
+    "reasoning_effort": null
+  },
+  "prices_per_mtok": {
+    "input": 0.1,
+    "output": 2.0,
+    "cached": 0.1,
+    "cache_write": 0.1
+  },
+  "roles": {
+    "orchestrator": [
+      {
+        "round": 0,
+        "response": {
+          "model": "gpt-6-luna",
+          "usage": {
+            "input_tokens": 1768,
+            "input_tokens_details": {
+              "cache_write_tokens": 182,
+              "cached_tokens": 1583,
+              "cache_write_tokens_details": {
+                "ttl_12h_tokens": 0,
+                "ttl_30m_tokens": 182
+              }
+            },
+            "output_tokens": 342,
+            "output_tokens_details": {
+              "reasoning_tokens": 72
+            },
+            "total_tokens": 2110
+          },
+          "output": [
+            {
+              "type": "function_call",
+              "name": "assign_tasks",
+              "arguments": "{\"tasks\": [{\"worker\": \"data\", \"question\": \"For case_004, compare source_control.daily_totals with loaded totals for both 2026-11-23 and 2026-11-30 (include exact missing observations if any), and inspect the orders↔stores join at int_orders_with_store for both periods, including dropped rows/candidate-key evidence and duplicated_cents. Determine which effects explain a non-zero part of the alert.\"}], \"reason\": \"Need independently quantify source/load movement and test suspected join effects for both alert periods, as required by the report contract.\", \"triggered_by\": []}",
+              "call_id": "call_orchestrator_0_1"
+            },
+            {
+              "type": "function_call",
+              "name": "assign_tasks",
+              "arguments": "{\"tasks\": [{\"worker\": \"pipeline\", \"question\": \"For case_004, inspect lineage/runs and SQL diff for deployed int_orders_with_store, then compare model versions on the same data for both alert periods at the relevant pipeline stages (especially int_orders_with_store and fct_daily_revenue). Determine whether any changed SQL causes a non-zero metric difference, distinguishing a join-condition change from other changes.\"}], \"reason\": \"Need determine whether the deployment changed pipeline outputs on identical data; deployment timing alone is not sufficient.\", \"triggered_by\": []}",
+              "call_id": "call_orchestrator_0_2"
+            }
+          ]
+        },
+        "tool_results": [
+          {
+            "id": "call_orchestrator_0_2",
+            "content": "assign_tasks is not available here (or already called this turn).",
+            "is_error": true
+          }
+        ]
+      },
+      {
+        "round": 1,
+        "response": {
+          "model": "gpt-6-luna",
+          "usage": {
+            "input_tokens": 3013,
+            "input_tokens_details": {
+              "cache_write_tokens": 1245,
+              "cached_tokens": 1765,
+              "cache_write_tokens_details": {
+                "ttl_12h_tokens": 0,
+                "ttl_30m_tokens": 1245
+              }
+            },
+            "output_tokens": 379,
+            "output_tokens_details": {
+              "reasoning_tokens": 217
+            },
+            "total_tokens": 3392
+          },
+          "output": [
+            {
+              "type": "function_call",
+              "name": "assign_tasks",
+              "arguments": "{\"tasks\":[{\"worker\":\"pipeline\",\"question\":\"Finding F1.data shows the current join drops 60 rows / 1,100,000 cents that store_id would retain, with no baseline drops. Resolve whether the deployment changed the int_orders_with_store join condition and whether the before/after model versions on the same data show this loss in both alert periods. Also inspect whether fct_daily_revenue has any additional same-data change. Return evidence qualifying for pipeline_join_change or pipeline_change only if supported.\"}],\"reason\":\"F1.data identifies a current-only join loss but does not establish whether the deployment caused it; this decides whether the loss can be attributed to a pipeline change.\",\"triggered_by\":[\"F1.data\"]}",
+              "call_id": "call_orchestrator_1_1"
+            }
+          ]
+        },
+        "tool_results": []
+      },
+      {
+        "round": 2,
+        "response": {
+          "model": "gpt-6-luna",
+          "usage": {
+            "input_tokens": 4324,
+            "input_tokens_details": {
+              "cache_write_tokens": 1311,
+              "cached_tokens": 3010,
+              "cache_write_tokens_details": {
+                "ttl_12h_tokens": 0,
+                "ttl_30m_tokens": 1311
+              }
+            },
+            "output_tokens": 516,
+            "output_tokens_details": {
+              "reasoning_tokens": 251
+            },
+            "total_tokens": 4840
+          },
+          "output": [
+            {
+              "type": "function_call",
+              "name": "submit_report",
+              "arguments": "{\"claims\":[{\"claim_type\":\"source_change\",\"stage\":\"source\",\"evidence_ids\":[\"ev_1aa655df5afc6352\",\"ev_d6dfde0327cd858e\"],\"missing_observation\":\"\",\"compatible_explanations\":[]},{\"claim_type\":\"pipeline_join_change\",\"stage\":\"int_orders_with_store\",\"evidence_ids\":[\"ev_ddb756d4b298c46c\",\"ev_009c0cbe478f92bf\",\"ev_fb229e77028eba68\"],\"missing_observation\":\"\",\"compatible_explanations\":[]}],\"notes\":\"The source-control total fell while matching the loaded total in both periods, so there is no measured load loss. The alert decline is accounted for by the source-level change and the deployed join-condition change. The join change is unchanged on baseline data but removes current-period rows; the join inspection reports no duplicated cents. No separate same-data effect at fct_daily_revenue is established: its before/after comparisons are unavailable, although the model is downstream of int_orders_with_store. The candidate store_id key would retain the dropped rows, but whether that key is semantically intended remains open. No residual alert change remains unexplained by the measured source and join effects.\"}",
+              "call_id": "call_orchestrator_2_1"
+            }
+          ]
+        },
+        "tool_results": [
+          {
+            "id": "call_orchestrator_2_1",
+            "content": "Report received. The investigation is closed.",
+            "is_error": false
+          }
+        ]
+      }
+    ],
+    "data": [
+      {
+        "task_id": "T1.data",
+        "response": {
+          "model": "gpt-6-luna",
+          "usage": {
+            "input_tokens": 1308,
+            "input_tokens_details": {
+              "cache_write_tokens": 266,
+              "cached_tokens": 1039,
+              "cache_write_tokens_details": {
+                "ttl_12h_tokens": 0,
+                "ttl_30m_tokens": 266
+              }
+            },
+            "output_tokens": 178,
+            "output_tokens_details": {
+              "reasoning_tokens": 63
+            },
+            "total_tokens": 1486
+          },
+          "output": [
+            {
+              "type": "function_call",
+              "name": "compare_metric",
+              "arguments": "{\"periods\": [\"2026-11-23\", \"2026-11-30\"]}",
+              "call_id": "call_data_0_1"
+            },
+            {
+              "type": "function_call",
+              "name": "check_source_totals",
+              "arguments": "{\"periods\": [\"2026-11-23\", \"2026-11-30\"]}",
+              "call_id": "call_data_0_2"
+            },
+            {
+              "type": "function_call",
+              "name": "inspect_join",
+              "arguments": "{\"model\": \"int_orders_with_store\", \"periods\": [\"2026-11-23\", \"2026-11-30\"]}",
+              "call_id": "call_data_0_3"
+            }
+          ]
+        },
+        "tool_results": [
+          {
+            "id": "call_data_0_1",
+            "content": "{\"tool\": \"compare_metric\", \"status\": \"ok\", \"evidence_ids\": [\"ev_b03b212dc75a298e\", \"ev_01745a4b63a19147\"], \"observation\": {\"by_period\": {\"2026-11-23\": {\"loaded\": 10000000, \"int_orders_with_store\": 10000000, \"fct_daily_revenue\": 10000000}, \"2026-11-30\": {\"loaded\": 9300000, \"int_orders_with_store\": 8200000, \"fct_daily_revenue\": 8200000}}, \"evidence_by_period\": {\"2026-11-23\": \"ev_b03b212dc75a298e\", \"2026-11-30\": \"ev_01745a4b63a19147\"}, \"change_by_stage\": {\"loaded\": -700000, \"int_orders_with_store\": -1800000, \"fct_daily_revenue\": -1800000}, \"first_stage_where_change_appears\": \"loaded\"}, \"missing\": [], \"errors\": []}",
+            "is_error": false
+          },
+          {
+            "id": "call_data_0_2",
+            "content": "{\"tool\": \"check_source_totals\", \"status\": \"ok\", \"evidence_ids\": [\"ev_1aa655df5afc6352\", \"ev_d6dfde0327cd858e\"], \"observation\": {\"2026-11-23\": {\"control_cents\": 10000000, \"loaded_cents\": 10000000, \"loaded_rows\": 400, \"gap_cents\": 0, \"evidence_id\": \"ev_1aa655df5afc6352\", \"status\": \"ok\"}, \"2026-11-30\": {\"control_cents\": 9300000, \"loaded_cents\": 9300000, \"loaded_rows\": 388, \"gap_cents\": 0, \"evidence_id\": \"ev_d6dfde0327cd858e\", \"status\": \"ok\"}}, \"missing\": [], \"errors\": []}",
+            "is_error": false
+          },
+          {
+            "id": "call_data_0_3",
+            "content": "{\"tool\": \"inspect_join\", \"status\": \"ok\", \"evidence_ids\": [\"ev_82cbe1b3eb096006\", \"ev_b7fa196bfa58c18a\"], \"observation\": {\"2026-11-23\": {\"upstream_cents\": 10000000, \"upstream_rows\": 400, \"downstream_cents\": 10000000, \"downstream_rows\": 400, \"dropped_count\": 0, \"dropped_cents\": 0, \"kept_by_key_cents\": {\"store_id\": 0, \"store_code\": 0}, \"dropped_sample\": [], \"duplicated_rows\": 0, \"duplicated_cents\": 0, \"evidence_id\": \"ev_82cbe1b3eb096006\", \"status\": \"ok\"}, \"2026-11-30\": {\"upstream_cents\": 9300000, \"upstream_rows\": 388, \"downstream_cents\": 8200000, \"downstream_rows\": 328, \"dropped_count\": 60, \"dropped_cents\": 1100000, \"kept_by_key_cents\": {\"store_id\": 1100000, \"store_code\": 0}, \"dropped_sample\": [\"o0000805\", \"o0000806\", \"o0000807\", \"o0000808\", \"o0000809\", \"o0000810\", \"o0000811\", \"o0000812\", \"o0000813\", \"o0000814\"], \"duplicated_rows\": 0, \"duplicated_cents\": 0, \"evidence_id\": \"ev_b7fa196bfa58c18a\", \"status\": \"ok\"}}, \"missing\": [], \"errors\": []}",
+            "is_error": false
+          }
+        ]
+      },
+      {
+        "task_id": "T1.data",
+        "response": {
+          "model": "gpt-6-luna",
+          "usage": {
+            "input_tokens": 2326,
+            "input_tokens_details": {
+              "cache_write_tokens": 1018,
+              "cached_tokens": 1305,
+              "cache_write_tokens_details": {
+                "ttl_12h_tokens": 0,
+                "ttl_30m_tokens": 1018
+              }
+            },
+            "output_tokens": 654,
+            "output_tokens_details": {
+              "reasoning_tokens": 242
+            },
+            "total_tokens": 2980
+          },
+          "output": [
+            {
+              "type": "function_call",
+              "name": "report_finding",
+              "arguments": "{\"finding\":\"For 2026-11-23, source control and loaded totals both equal 10,000,000 cents (gap 0; 400 loaded rows); the join kept all 400 rows and 10,000,000 cents, with no dropped or duplicated rows/cents. For 2026-11-30, source control and loaded totals both equal 9,300,000 cents (gap 0; 388 loaded rows). Thus the source/loaded totals fell 700,000 cents versus baseline, accounting for a non-zero part of the alert. The join then reduced the current-period total from 9,300,000 to 8,200,000 cents: 60 rows / 1,100,000 cents dropped, with 0 duplicated rows and 0 duplicated cents. The drop explains a further non-zero part of the alert; using candidate key store_id would have kept 1,100,000 cents of the dropped rows, while store_code would have kept 0. The dropped-row sample is o0000805 through o0000814. Overall the measured alert decline is 1,800,000 cents: 700,000 cents lower at loaded/source-control totals and 1,100,000 cents lost at the join. No observations were missing.\",\"evidence_ids\":[\"ev_b03b212dc75a298e\",\"ev_01745a4b63a19147\",\"ev_1aa655df5afc6352\",\"ev_d6dfde0327cd858e\",\"ev_82cbe1b3eb096006\",\"ev_b7fa196bfa58c18a\"],\"open_question\":\"These checks do not establish why the source-control total itself was 700,000 cents lower on 2026-11-30, or which join key is semantically intended; store_id is only reported as a candidate that would retain the dropped rows.\"}",
+              "call_id": "call_data_1_1"
+            }
+          ]
+        },
+        "tool_results": [
+          {
+            "id": "call_data_1_1",
+            "content": "Finding received.",
+            "is_error": false
+          }
+        ]
+      }
+    ],
+    "pipeline": [
+      {
+        "task_id": "T2.pipeline",
+        "response": {
+          "model": "gpt-6-luna",
+          "usage": {
+            "input_tokens": 1255,
+            "input_tokens_details": {
+              "cache_write_tokens": 1252,
+              "cached_tokens": 0,
+              "cache_write_tokens_details": {
+                "ttl_12h_tokens": 0,
+                "ttl_30m_tokens": 1252
+              }
+            },
+            "output_tokens": 237,
+            "output_tokens_details": {
+              "reasoning_tokens": 64
+            },
+            "total_tokens": 1492
+          },
+          "output": [
+            {
+              "type": "function_call",
+              "name": "get_model_diff",
+              "arguments": "{\"model\": \"int_orders_with_store\"}",
+              "call_id": "call_pipeline_0_1"
+            },
+            {
+              "type": "function_call",
+              "name": "compare_model_versions",
+              "arguments": "{\"model\": \"int_orders_with_store\", \"periods\": [\"2026-11-23\", \"2026-11-30\"]}",
+              "call_id": "call_pipeline_0_2"
+            },
+            {
+              "type": "function_call",
+              "name": "get_model_diff",
+              "arguments": "{\"model\": \"fct_daily_revenue\"}",
+              "call_id": "call_pipeline_0_3"
+            },
+            {
+              "type": "function_call",
+              "name": "compare_model_versions",
+              "arguments": "{\"model\": \"fct_daily_revenue\", \"periods\": [\"2026-11-23\", \"2026-11-30\"]}",
+              "call_id": "call_pipeline_0_4"
+            },
+            {
+              "type": "function_call",
+              "name": "get_lineage_and_runs",
+              "arguments": "{\"model\": \"int_orders_with_store\"}",
+              "call_id": "call_pipeline_0_5"
+            },
+            {
+              "type": "function_call",
+              "name": "get_lineage_and_runs",
+              "arguments": "{\"model\": \"fct_daily_revenue\"}",
+              "call_id": "call_pipeline_0_6"
+            }
+          ]
+        },
+        "tool_results": [
+          {
+            "id": "call_pipeline_0_1",
+            "content": "{\"tool\": \"get_model_diff\", \"status\": \"ok\", \"evidence_ids\": [\"ev_ddb756d4b298c46c\"], \"observation\": {\"deployed_at\": \"2026-11-30T15:10:00+02:00\", \"changed_lines\": [\"- on o.store_id = s.store_id\", \"+ on o.store_code = s.store_code\"], \"join_only\": true, \"unified_diff\": \"--- before\\n+++ after\\n@@ -7,4 +7,4 @@\\n     s.region\\r\\n from {{ ref('stg_orders') }} as o\\r\\n inner join {{ ref('stg_stores') }} as s\\r\\n-    on o.store_id = s.store_id\\r\\n+    on o.store_code = s.store_code\\r\\n\"}, \"missing\": [], \"errors\": []}",
+            "is_error": false
+          },
+          {
+            "id": "call_pipeline_0_2",
+            "content": "{\"tool\": \"compare_model_versions\", \"status\": \"ok\", \"evidence_ids\": [\"ev_009c0cbe478f92bf\", \"ev_fb229e77028eba68\"], \"observation\": {\"2026-11-23\": {\"before_cents\": 10000000, \"before_rows\": 400, \"after_cents\": 10000000, \"after_rows\": 400, \"effect_cents\": 0, \"evidence_id\": \"ev_009c0cbe478f92bf\", \"status\": \"ok\"}, \"2026-11-30\": {\"before_cents\": 9300000, \"before_rows\": 388, \"after_cents\": 8200000, \"after_rows\": 328, \"effect_cents\": -1100000, \"evidence_id\": \"ev_fb229e77028eba68\", \"status\": \"ok\"}}, \"missing\": [], \"errors\": []}",
+            "is_error": false
+          },
+          {
+            "id": "call_pipeline_0_3",
+            "content": "{\"tool\": \"get_model_diff\", \"status\": \"no_data\", \"evidence_ids\": [\"ev_bceef0dfcc0bd2ae\"], \"observation\": {}, \"missing\": [\"a deployment of fct_daily_revenue in this case\"], \"errors\": []}",
+            "is_error": false
+          },
+          {
+            "id": "call_pipeline_0_4",
+            "content": "{\"tool\": \"compare_model_versions\", \"status\": \"no_data\", \"evidence_ids\": [\"ev_580b99d77fa10780\", \"ev_e6b7fc9904658e6c\"], \"observation\": {\"2026-11-23\": {\"evidence_id\": \"ev_580b99d77fa10780\", \"status\": \"no_data\"}, \"2026-11-30\": {\"evidence_id\": \"ev_e6b7fc9904658e6c\", \"status\": \"no_data\"}}, \"missing\": [\"a deployment of fct_daily_revenue in this case (no before/after SQL)\"], \"errors\": []}",
+            "is_error": false
+          },
+          {
+            "id": "call_pipeline_0_5",
+            "content": "{\"tool\": \"get_lineage_and_runs\", \"status\": \"ok\", \"evidence_ids\": [\"ev_fbbd364984146e6b\"], \"observation\": {\"unique_id\": \"model.dii.int_orders_with_store\", \"relation_name\": \"\\\"snapshot\\\".\\\"main\\\".\\\"int_orders_with_store\\\"\", \"materialized\": \"table\", \"checksum\": \"422372b85f772798340bbb4eb4fb1a1ae15c40c3d87baaff67b5166c3d23b469\", \"parents\": [\"model.dii.stg_orders\", \"model.dii.stg_stores\"], \"upstream\": [\"model.dii.stg_orders\", \"model.dii.stg_stores\", \"source.dii.shop.orders\", \"source.dii.shop.stores\"], \"children\": [\"model.dii.fct_daily_revenue\"], \"downstream\": [\"model.dii.fct_daily_revenue\"], \"run\": {\"invocation_id\": \"01a232ef-d169-7662-8377-5f9e286a623f\", \"generated_at\": \"2026-12-01T18:48:28.838405600Z\", \"status\": \"success\", \"execution_time_s\": 0.0422266, \"message\": \"Succeeded\"}, \"row_count_in_snapshot\": 728, \"deployment\": {\"model\": \"int_orders_with_store\", \"deployed_at\": \"2026-11-30T15:10:00+02:00\", \"sql_before\": \"sql/before/int_orders_with_store.sql\", \"sql_after\": \"sql/after/int_orders_with_store.sql\"}}, \"missing\": [], \"errors\": []}",
+            "is_error": false
+          },
+          {
+            "id": "call_pipeline_0_6",
+            "content": "{\"tool\": \"get_lineage_and_runs\", \"status\": \"ok\", \"evidence_ids\": [\"ev_56994c962485d41e\"], \"observation\": {\"unique_id\": \"model.dii.fct_daily_revenue\", \"relation_name\": \"\\\"snapshot\\\".\\\"main\\\".\\\"fct_daily_revenue\\\"\", \"materialized\": \"table\", \"checksum\": \"561081ede6ce00263c1b9e844fcd812ffc3565dcf511f5d0c6c77fd015b5cddd\", \"parents\": [\"model.dii.int_orders_with_store\"], \"upstream\": [\"model.dii.int_orders_with_store\", \"model.dii.stg_orders\", \"model.dii.stg_stores\", \"source.dii.shop.orders\", \"source.dii.shop.stores\"], \"children\": [], \"downstream\": [], \"run\": {\"invocation_id\": \"01a232ef-d169-7662-8377-5f9e286a623f\", \"generated_at\": \"2026-12-01T18:48:28.838405600Z\", \"status\": \"success\", \"execution_time_s\": 0.0240596, \"message\": \"Succeeded\"}, \"row_count_in_snapshot\": 2, \"deployment\": null}, \"missing\": [], \"errors\": []}",
+            "is_error": false
+          }
+        ]
+      },
+      {
+        "task_id": "T2.pipeline",
+        "response": {
+          "model": "gpt-6-luna",
+          "usage": {
+            "input_tokens": 2785,
+            "input_tokens_details": {
+              "cache_write_tokens": 1530,
+              "cached_tokens": 1252,
+              "cache_write_tokens_details": {
+                "ttl_12h_tokens": 0,
+                "ttl_30m_tokens": 1530
+              }
+            },
+            "output_tokens": 673,
+            "output_tokens_details": {
+              "reasoning_tokens": 235
+            },
+            "total_tokens": 3458
+          },
+          "output": [
+            {
+              "type": "function_call",
+              "name": "report_finding",
+              "arguments": "{\"finding\":\"pipeline_join_change is supported: the int_orders_with_store deployment at 2026-11-30 15:10 +02:00 changed only the join condition from o.store_id = s.store_id to o.store_code = s.store_code (ev_ddb756d4b298c46c). On same-data comparison, 2026-11-23 is unchanged at 400 rows / 10,000,000 cents before and after (0 effect); 2026-11-30 changes from 388 rows / 9,300,000 cents before to 328 rows / 8,200,000 cents after, a loss of 60 rows / 1,100,000 cents (ev_009c0cbe478f92bf, ev_fb229e77028eba68). Thus this join loss appears in the current alert period, not both periods. No additional same-data change in fct_daily_revenue is established: there is no fct_daily_revenue deployment in this case, and before/after comparisons are no_data (ev_bceef0dfcc0bd2ae, ev_580b99d77fa10780, ev_e6b7fc9904658e6c). The lineage/run evidence shows fct_daily_revenue downstream of int_orders_with_store and a successful run, but does not provide a before/after fct comparison (ev_56994c962485d41e).\",\"evidence_ids\":[\"ev_ddb756d4b298c46c\",\"ev_009c0cbe478f92bf\",\"ev_fb229e77028eba68\",\"ev_bceef0dfcc0bd2ae\",\"ev_580b99d77fa10780\",\"ev_e6b7fc9904658e6c\",\"ev_56994c962485d41e\"],\"open_question\":\"Whether fct_daily_revenue has any additional same-data effect cannot be determined because no deployment or before/after SQL comparison exists for that model in this case.\"}",
+              "call_id": "call_pipeline_1_1"
+            }
+          ]
+        },
+        "tool_results": [
+          {
+            "id": "call_pipeline_1_1",
+            "content": "Finding received.",
+            "is_error": false
+          }
+        ]
+      }
+    ]
+  }
+}

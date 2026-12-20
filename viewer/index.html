@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Data Incident Investigator — Agent Execution Viewer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">DII</div>
+      <div>
+        <h1>Data Incident Investigator</h1>
+        <p class="subtitle">Multi-Agent Execution Viewer · Sanitized Recorded Traces (Zero API Keys)</p>
+      </div>
+    </div>
+    <div class="selector-wrap">
+      <label for="run-select">Recorded Run</label>
+      <select id="run-select"></select>
+    </div>
+  </header>
+
+  <main id="app" class="container"></main>
+
+  <footer class="footer">
+    <span>Six recorded development traces · Synthetic incidents · No model calls during playback</span>
+  </footer>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

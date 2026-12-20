@@ -44,10 +44,13 @@ def test_summary_counts_per_case_and_compares_architectures():
     s = ev_mod.summarize(rows, {"label": "t"})
     assert s["per_case"]["c2"] == {"single": "1/3", "team": "3/3"}
     assert s["per_arch"]["team"]["success"] == 8 and s["per_arch"]["single"]["success"] == 4
+    assert s["per_arch"]["team"]["cost_per_success_usd"] == pytest.approx(0.09 / 8, abs=1e-6)
+    assert s["per_arch"]["single"]["failure_rate"] == pytest.approx(5 / 9, abs=1e-4)
+    assert s["per_arch"]["team"]["recheck_rate"] == pytest.approx(3 / 9, abs=1e-4)
     assert s["comparisons"]["team_vs_single"] == {"cases_better": 2, "cases_worse": 0, "cases_tied": 1,
                                                   "sign_test_p": 0.5}
     md = ev_mod.summary_markdown(s)
-    assert "| c2 | 1/3 | 3/3 |" in md and "Αποτυχίες" in md
+    assert "| c2 | 1/3 | 3/3 |" in md and "Αποτυχίες" in md and "Κόστος / επιτυχία" in md
 
 
 # -- splits and freeze -------------------------------------------------------------------------------------
@@ -87,6 +90,9 @@ def test_eval_split_is_refused_unless_frozen(tmp_path, monkeypatch):
 
 
 def test_source_change_is_measured_even_when_the_load_also_lost_rows(built_dev):
+    from dii.agents.single import CONTRACT
+
+    assert "at least one period" in CONTRACT
     cases, _ = built_dev
     with Investigation(cases / "case_008") as inv:
         st = [inv.source_totals(p).evidence_id for p in (BASE, CUR)]

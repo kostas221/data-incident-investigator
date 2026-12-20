@@ -141,6 +141,12 @@ def run_one(case_dir: Path, arch: str, llm_or_llms, budget: Budget, solutions: P
 def result_row(spec: dict, arch: str, attempt: int, run, ev, graded: dict, budget: Budget, seconds: float,
                run_dir: Path) -> dict:
     u = budget.usage
+    trace = getattr(run, "trace", [])
+    if hasattr(run, "findings"):
+        tool_calls = sum(len(f.get("tool_calls", [])) for f in run.findings)
+    else:
+        tool_calls = len(getattr(run, "tool_calls", []))
+    had_timeout = run.stop == "timeout" or any(e.get("event") == "timeout" for e in trace)
     return {
         "case_id": spec["case_id"], "family": spec.get("family"), "arch": arch, "attempt": attempt,
         "success": graded["success"], "diagnosis_correct": graded["diagnosis_correct"],
@@ -148,7 +154,9 @@ def result_row(spec: dict, arch: str, attempt: int, run, ev, graded: dict, budge
         "expected_unexplained_cents": graded["expected_unexplained_cents"],
         "rejected_claims": graded["rejected_claims"], "stop": run.stop,
         "rounds": getattr(run, "rounds", None),
-        "recheck": any(e["event"] == "recheck" for e in getattr(run, "trace", [])),
+        "recheck": any(e["event"] == "recheck" for e in trace),
+        "had_timeout": had_timeout,
+        "tool_calls": tool_calls,
         "tokens": u.total_tokens, "cost_usd": round(u.cost_usd, 6), "unpriced_calls": u.unpriced_calls,
         "calls": u.calls, "seconds": round(seconds, 2), "run_dir": str(run_dir),
     }
@@ -211,16 +219,30 @@ def summarize(rows: list[dict], meta: dict) -> dict:
     per_arch = {}
     for a in archs:
         rs = [r for r in rows if r["arch"] == a]
+        n = len(rs)
+        successes = sum(r["success"] for r in rs)
+        total_cost = round(sum(r["cost_usd"] for r in rs), 6)
+        rechecks = sum(r["recheck"] for r in rs)
+        timeouts = sum(1 for r in rs if r.get("had_timeout") or r.get("stop") == "timeout")
+        tool_calls_known = [r["tool_calls"] for r in rs if "tool_calls" in r]
+        agent_calls_known = [r["calls"] for r in rs if "calls" in r]
         per_arch[a] = {
-            "runs": len(rs),
-            "success": sum(r["success"] for r in rs),
+            "runs": n,
+            "success": successes,
+            "failure_rate": round((n - successes) / n, 4),
             "diagnosis_correct": sum(r["diagnosis_correct"] for r in rs),
-            "mean_amount_error_cents": round(sum(r["amount_error_cents"] for r in rs) / len(rs)),
-            "total_cost_usd": round(sum(r["cost_usd"] for r in rs), 6),
-            "mean_cost_usd": round(sum(r["cost_usd"] for r in rs) / len(rs), 6),
-            "mean_tokens": round(sum(r["tokens"] for r in rs) / len(rs)),
-            "mean_seconds": round(sum(r["seconds"] for r in rs) / len(rs), 1),
-            "rechecks": sum(r["recheck"] for r in rs),
+            "mean_amount_error_cents": round(sum(r["amount_error_cents"] for r in rs) / n),
+            "total_cost_usd": total_cost,
+            "mean_cost_usd": round(total_cost / n, 6),
+            "cost_per_success_usd": round(total_cost / successes, 6) if successes else None,
+            "mean_tokens": round(sum(r["tokens"] for r in rs) / n),
+            "mean_tool_calls": round(sum(tool_calls_known) / len(tool_calls_known), 2) if tool_calls_known else None,
+            "mean_agent_calls": round(sum(agent_calls_known) / len(agent_calls_known), 2) if agent_calls_known else None,
+            "mean_seconds": round(sum(r["seconds"] for r in rs) / n, 1),
+            "rechecks": rechecks,
+            "recheck_rate": round(rechecks / n, 4),
+            "timeouts": timeouts,
+            "timeout_rate": round(timeouts / n, 4),
             "stops": dict(Counter(r["stop"] for r in rs)),
             "unpriced_runs": sum(1 for r in rs if r["unpriced_calls"]),
         }
@@ -256,12 +278,14 @@ def summary_markdown(s: dict) -> str:
              f"- μοντέλο: `{m.get('llm', {}).get('model')}` ({m.get('llm', {}).get('provider')}, {m.get('mode')})",
              f"- όριο ανά run: {m.get('max_total_tokens') or 0:,} tokens, ${m.get('max_cost_usd')} · freeze: {m.get('freeze')}",
              "", "## Ανά αρχιτεκτονική", "",
-             "| Αρχιτεκτονική | Επιτυχίες | Σωστή διάγνωση | Μέσο σφάλμα ποσού | Μέσο κόστος | Συνολικό κόστος | Μέσα tokens | Μέσος χρόνος | Επανέλεγχοι | Διακοπές |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "| Αρχιτεκτονική | Επιτυχίες | Σωστή διάγνωση | Μέσο σφάλμα ποσού | Μέσο κόστος | Κόστος / επιτυχία | Συνολικό κόστος | Μέσα tokens | Μέσα tool calls | Μέσος χρόνος | Επανέλεγχοι | Timeouts | Διακοπές |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for a, p in s["per_arch"].items():
+        cps = f"${p['cost_per_success_usd']:.4f}" if p["cost_per_success_usd"] is not None else "n/a"
+        mtc = f"{p['mean_tool_calls']:.1f}" if p["mean_tool_calls"] is not None else "n/a"
         lines.append(f"| {a} | {p['success']}/{p['runs']} | {p['diagnosis_correct']}/{p['runs']} | "
-                     f"{eur(p['mean_amount_error_cents'], False)} | ${p['mean_cost_usd']:.4f} | ${p['total_cost_usd']:.4f} | "
-                     f"{p['mean_tokens']:,} | {p['mean_seconds']}s | {p['rechecks']} | "
+                     f"{eur(p['mean_amount_error_cents'], False)} | ${p['mean_cost_usd']:.4f} | {cps} | ${p['total_cost_usd']:.4f} | "
+                     f"{p['mean_tokens']:,} | {mtc} | {p['mean_seconds']}s | {p['rechecks']} | {p['timeouts']} | "
                      + ", ".join(f"{k}: {v}" for k, v in p["stops"].items()) + " |")
     archs = list(s["per_arch"])
     lines += ["", "## Ανά περιστατικό (επιτυχίες / προσπάθειες)", "", "| Περιστατικό | " + " | ".join(archs) + " |",
