@@ -148,6 +148,35 @@ class AuditHardeningTests(unittest.TestCase):
         self.assertIn("dbt_cli", report["checks"])
         self.assertIn("dbt_leases_writable", report["checks"])
 
+    def test_idempotency_request_ttl_pruning(self):
+        import time
+        from service_store import Store
+
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(str(Path(folder) / "ttl.sqlite"))
+            try:
+                old_ts = time.time() - 10 * 86_400
+                store.request("old-done", "sig1", lambda: {"ok": True})
+                store.request("fresh-done", "sig2", lambda: {"ok": True})
+                with store.transaction():
+                    store.sql("UPDATE dii_requests SET created_at=? WHERE request_key=?", old_ts, "old-done")
+                    # Simulate an old in-flight request that has not completed yet.
+                    store.sql(
+                        "INSERT INTO dii_requests(request_key,signature,response,created_at) VALUES (?,?,NULL,?)",
+                        "old-inflight", "sig3", old_ts,
+                    )
+
+                with self.assertRaises(ValueError):
+                    store.prune_requests(-1)
+
+                deleted = store.prune_requests(7 * 86_400)
+                self.assertEqual(deleted, 1)
+                with store.transaction(False):
+                    remaining = {row[0] for row in store.sql("SELECT request_key FROM dii_requests").fetchall()}
+                self.assertEqual(remaining, {"fresh-done", "old-inflight"})
+            finally:
+                store.db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

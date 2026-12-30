@@ -44,6 +44,7 @@ def create_app(location, postgres=False, workers=1):
     @asynccontextmanager
     async def lifespan(app):
         async with backend(location, postgres) as (store, saver):
+            await asyncio.to_thread(store.prune_requests)
             app.state.store = store
             tasks = [asyncio.create_task(worker(store, saver)) for _ in range(workers)]
             app.state.workers = tasks

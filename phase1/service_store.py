@@ -66,6 +66,8 @@ class Store:
                     if version == 2:
                         for rid, body in self.sql("SELECT id,body FROM dii_runs").fetchall():
                             self.sql("UPDATE dii_runs SET created_at=? WHERE id=?", json.loads(body)["created_at"], rid)
+                    elif version == 3:
+                        self.sql("UPDATE dii_requests SET created_at=? WHERE created_at IS NULL", time.time())
 
     def sql(self, stmt, *args):
         return self.db.execute(stmt.replace("?", "%s") if self.pg else stmt, args)
@@ -83,8 +85,11 @@ class Store:
 
     def request(self, key, signature, action):
         with self.transaction():
-            inserted = self.sql("INSERT INTO dii_requests VALUES (?,?,NULL) ON CONFLICT DO NOTHING",
-                                key, signature).rowcount
+            inserted = self.sql(
+                "INSERT INTO dii_requests(request_key,signature,response,created_at) VALUES (?,?,NULL,?) "
+                "ON CONFLICT DO NOTHING",
+                key, signature, time.time(),
+            ).rowcount
             if not inserted:
                 old, response = self.sql("SELECT signature,response FROM dii_requests WHERE request_key=?", key).fetchone()
                 if signature != old:
@@ -93,6 +98,20 @@ class Store:
             response = action()
             self.sql("UPDATE dii_requests SET response=? WHERE request_key=?", encode(response), key)
             return response
+
+    def prune_requests(self, max_age_seconds: float = 7 * 86_400) -> int:
+        """Delete completed idempotency records older than `max_age_seconds`.
+
+        Never removes in-flight rows (`response IS NULL`).
+        """
+        if max_age_seconds < 0:
+            raise ValueError("max_age_seconds must be non-negative")
+        cutoff = time.time() - max_age_seconds
+        with self.transaction():
+            return self.sql(
+                "DELETE FROM dii_requests WHERE response IS NOT NULL AND created_at IS NOT NULL AND created_at < ?",
+                cutoff,
+            ).rowcount
 
     def incident(self, body):
         ident = uuid4().hex
