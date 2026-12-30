@@ -1,205 +1,118 @@
 # Data Incident Investigator
 
-[Offline checks and replay](#offline)
+**From a silent KPI regression on a green dbt run to counterfactual attribution, minimal witness tests, and an AST-verified human-approved patch.**
 
-**Revenue fell from €100,000 to €82,000. Which part of the drop is real?** In this synthetic incident, source totals fell €7,000 and a changed SQL join accounts for another €11,000. A LangGraph orchestrator follows a data worker's finding by dispatching a pipeline worker. Python checks the evidence and calculates the accepted amounts using DuckDB and dbt snapshots.
+![CI Status](https://img.shields.io/github/actions/workflow/status/kostas221/data-incident-investigator/ci.yml?branch=product/incident-to-test&label=CI%20%28v1.1%20%2B%20Postgres%2017%29)
 
-**What did multiple agents buy?** The single agent passed 24/24 attempts, compared with 23/24 for each team. The dynamic team cost about 2.8 times as much per attempt. These repeated trials on eight development incidents do not establish which design generalizes best.
-
-[Offline example](#offline) · [All 72 measurements](benchmarks/dev.json) · [Evidence rules](docs/evidence_rules.md)
-
-![Recorded investigation](docs/viewer.png)
-
-## 1. Business Problem & Example Incident
-
-When a financial metric drops unexpectedly, analytics engineers spend hours separating:
-- **Source changes** (real business drops already present in upstream systems),
-- **Load losses** (rows missing between the source control total and the warehouse staging layer),
-- **Pipeline regressions** (SQL/JOIN changes or fan-out duplications inside dbt models), and
-- **Insufficient evidence** (missing control totals that make competing hypotheses indistinguishable).
-
-### Twin & Multi-Cause Scenarios (`case_001`–`case_008`)
-
-| Case | Alert | Root Cause(s) | Key Lesson |
-|---|---|---|---|
-| `case_001` | €100k → €82k | `pipeline_join_change` (-€18k on `int_orders_with_store`) | SQL diff + same-data version comparison proves pipeline fault |
-| `case_002` | €100k → €82k | `source_change` (-€18k) | Identical alert to `case_001`, opposite root cause |
-| `case_003` | €100k → €82k | `insufficient_evidence` (-€18k unexplained) | Without `source_control.daily_totals`, must abstain and name missing table |
-| `case_004` | €100k → €82k | `pipeline_join_change` (-€11k) + `source_change` (-€7k) | Two simultaneous causes quantified separately |
-| `case_005` | €100k → €82k | `pipeline_join_change` (-€11k) + `insufficient_evidence` (-€7k unexplained) | Pipeline bug proven independently even when source control is missing |
-| `case_006` | €100k → €82k | `load_loss` | Late-arriving rows missing at snapshot time |
-| `case_007` | Fan-out | `join_duplication` | Duplicate dimension rows inflate JOIN output |
-| `case_008` | Three causes | `source_change` + `load_loss` + `pipeline_join_change` | Motivated relaxing `source_change` rule to require agreement in at least one period |
+> **Data provenance notice:** The v1.1 product (`phase1/`, Phases 01–13) uses **synthetic data** and **offline simulated workers** (`mode="offline_simulated"`). Zero LLM API keys are required to run, replay, or evaluate it. The historical `v2` 72-run live benchmark (`dev_full_20261219`) is preserved separately below and remains frozen under `eval/freeze-v2.json`.
 
 ---
 
-## 2. Architecture (Three Compared Designs)
+## Product Tour (v1.1)
 
-The repository evaluates three architectures under identical conditions (same model, snapshots, six tools, shared token/cost budget, evaluator, and grader):
-
-- **A. Single Agent (`--arch single`):** One agent with all 6 tools ([src/dii/agents/single.py](src/dii/agents/single.py)).
-- **B. Fixed Multi-Agent (`--arch fixed`):** Code dispatches fixed Round-1 questions to both workers in parallel; orchestrator only synthesizes.
-- **C. Dynamic Multi-Agent (`--arch team`):** LangGraph orchestrator dynamically delegates to one or two specialized workers and may request **at most one** evidence-backed recheck round ([src/dii/agents/team.py](src/dii/agents/team.py)).
-
-```mermaid
-flowchart TD
-    Alert["Metric Alert + Deployments"] --> Orch["Orchestrator (no data tools)"]
-    Orch -- "assign_tasks (Round 1 / optional 1 recheck)" --> Data["Data Worker\n(compare_metric, check_source_totals, inspect_join)"]
-    Orch -- "assign_tasks (parallel fan-out)" --> Pipe["Pipeline Worker\n(get_lineage_and_runs, get_model_diff, compare_model_versions)"]
-    Data -- "report_finding + evidence_ids" --> Orch
-    Pipe -- "report_finding + evidence_ids" --> Orch
-    Orch -- "submit_report (claims WITHOUT amounts)" --> Eval["Deterministic Evaluator (src/dii/claims.py)"]
-    Eval --> Out["Accepted Claims + Computed € Amounts + Unexplained Residual"]
-```
-
-### Guardrails & Fault Tolerance
-
-- **Restricted tool permissions:** Enforced in Python per role. A worker calling another worker's tool receives an explicit error. The orchestrator has zero data tools.
-- **No LLM arithmetic:** Submitting `amount_cents` causes `submit_report` to be rejected. The evaluator computes amounts directly from cited `evidence_id` records.
-- **Loop prevention:** Hard cap of `MAX_ROUNDS = 2`. Any recheck must cite valid prior `finding_id` values in `triggered_by`.
-- **Worker timeouts:** Each worker is an async LangGraph node with `timeout` and `error_handler`. If one worker times out, its sibling's findings and prior rounds are preserved.
-- **Shared budget:** Orchestrator + both workers draw from a single `Budget` (tokens and USD).
-- **Evidence hallucination defense:** Unknown `evidence_id` values returned by workers are separated into `unknown_evidence_ids` and cannot pass the evaluator.
+| Incidents Dashboard | Investigation & 3-Way Attribution | AST Review & Export |
+|---|---|---|
+| ![Dashboard](docs/dashboard.png) | ![Investigation](docs/investigation.png) | ![Review](docs/review.png) |
 
 ---
 
-## 3. Six Investigation Tools & Evidence Contract
+## Quickstart (< 60s, Zero-Docker)
 
-Every tool call writes one deterministic `Evidence` record per period containing the exact SQL, typed parameters, returned rows, and input file SHA-256 hashes (`status: ok | no_data | error`). Any record can be replayed offline:
+Requires Python 3.12 and [`uv`](https://docs.astral.sh/uv/).
 
 ```powershell
-uv run dii-evidence ev_6d6382da61a6001d --replay
+# 1. Start FastAPI + worker + React UI (SQLite + DuckDB 2.0)
+uv run --project phase1 --locked dii serve --local
+# Open http://127.0.0.1:8000/
+
+# 2. Run the read-only MCP server over stdio (zero extra dependencies)
+uv run --project phase1 --locked dii mcp
 ```
 
-| Worker | Tools |
-|---|---|
-| `data` | `compare_metric`, `check_source_totals`, `inspect_join` |
-| `pipeline` | `get_lineage_and_runs`, `get_model_diff`, `compare_model_versions` |
-
-See [docs/evidence_rules.md](docs/evidence_rules.md) and [docs/tools.md](docs/tools.md) for the full contract.
+### Why are there two `uv.lock` files?
+The root `pyproject.toml` / `uv.lock` is hashed by `eval/freeze-v2.json` to keep the legacy `v2` benchmark reproducible (`legacy-release` CI job pinned to `ad575f3`). The v1.1 product service, dbt 2.0.13 runner, React UI, and MCP server use their own isolated environment under `phase1/pyproject.toml` / `phase1/uv.lock`.
 
 ---
 
-## 4. Agent Execution Viewer (Zero API Keys)
+## What v1.1 Delivers (Phases 01–13)
 
-Open [`viewer/index.html`](viewer/index.html) directly in a browser (no server or API keys required). It visualizes **6 real sanitized live runs** from `evals/`:
+1. **Exact Integer-Cents Counterfactual Attribution** ([`phase1/contract_attribution.py`](phase1/contract_attribution.py)): Evaluates `O(B), N(B), O(C), N(C)` on locked DuckDB 2.0 snapshots (`ATTACH READ_ONLY` + `DETACH` + `SET lock_configuration = true`) and decomposes:
+   - Pure data shift: `O(C) - O(B)`
+   - Baseline code effect: `N(B) - O(B)`
+   - Code × Data interaction: `[N(C) - O(C)] - [N(B) - O(B)]`
+2. **Two Independent dbt Projects** (zero case-ID branching):
+   - **`shop` (`case_004`):** `O(B) = N(B) = €100,000` (latent bug invisible at baseline!), `O(C) = €93,000`, `N(C) = €82,000` → `−€7,000` source shift + `−€11,000` JOIN drop (60 orders), `€0` residual.
+   - **`invoices` (`B01`–`B03`):** Composite key `[source_relation, invoice_id]`. `B01` catches cross-source `INV-42` fanout (`+€195` inflation); `B02` preserves legitimate split payments and excludes pending/void rows; `B03` detects upstream duplicate in staging and refuses to blame the JOIN (`partial`, `€240` residual).
+3. **Contract-Driven Test Generator** ([`phase1/test_generator.py`](phase1/test_generator.py)): Exports a singular SQL data test (using `IS NOT DISTINCT FROM` to avoid `FULL OUTER JOIN` double counting on `NULL` dates) + a minimal **2–3 row native dbt `unit_tests.yml`** (`format: dict`) with deterministic pseudonymization. Verified red/green/mutation-controls inside real **`dbt 2.0.13`** (including fresh random seeds).
+4. **AST-Bounded SQL Remediation & Scenario C01** ([`phase1/dii_v1_1_kit/ast_sql_guard.py`](phase1/dii_v1_1_kit/ast_sql_guard.py)):
+   - Proves via `SQLGlot` AST that a proposed patch modifies **only** the approved `JOIN ... ON` predicate (rejects `WHERE`/`SELECT`/`GROUP BY` edits and unapproved columns).
+   - **Scenario C01 detector (`detect_left_join_null_rejection`):** Flags `LEFT JOIN` queries silently collapsed into `INNER JOIN` by a null-rejecting right-table `WHERE` filter and blocks misleading JOIN-key patches (routes to manual review).
+5. **Runtime Reliability Guards** ([`phase1/runtime_guards.py`](phase1/runtime_guards.py)): Role-scoped `TurnVisibilityGuard`, explicit `HandoffPacket` transfer, `ReservationLedger` in integer micro-USD (2026 `reasoning_tokens` + `cached_input_tokens` + `uncertain_quarantined` on post-send timeout), strict finding JSON parser, cancellation, and late-response history isolation.
+6. **Durable Orchestration, UI & Export**: LangGraph fan-out/join with `AsyncPostgresSaver` (`LANGGRAPH_STRICT_MSGPACK=true`) or SQLite (`--local`), FastAPI + SSE timeline, React/TypeScript dashboard, Playwright E2E suite, local `git format-patch` + base ZIP export, and opt-in demo-repo draft PR publisher.
+7. **Read-Only MCP Server** (`uv run --offline --project phase1 --locked dii mcp`): Exposes `list_projects`, `investigate_incident`, and `get_evaluation_summary` over JSON-RPC 2.0 stdio with zero extra dependencies.
 
-- `case_004` — **Dynamic Team (Recorded recheck)**: Round 1 Data only → `F1.data` triggered Round 2 Pipeline recheck.
-- `case_004` — **Dynamic Team (Parallel Round 1)** & **Single Agent (Live)** available separately in the selector.
-- `case_005` — **Dynamic Team (Missing Evidence)**: `source_control.daily_totals` absent → partial explanation + abstention.
-- `case_001` — **Dynamic Team (Genuine Failure: ID Typo)**: right diagnosis, rejected 17-char hallucinated `evidence_id`.
-- `case_007` — **Fixed Team (Genuine Failure: Missed Cause)**: submitted 0 claims, missed +€5,000 join duplication.
+### Architecture Decisions
+- [ADR-001: Selective Rule-First Router & Parallel Role Isolation](phase1/docs/decisions/ADR-001-router-and-selective-multi-agent.md)
+- [ADR-002: Integer-Cents Counterfactual Matrix & 3-Way Attribution](phase1/docs/decisions/ADR-002-counterfactual-cents-attribution.md)
+- [ADR-003: AST-Bounded Remediation, Minimal Witness Unit Tests & Human PR Gate](phase1/docs/decisions/ADR-003-ast-remediation-and-human-pr-gate.md)
 
-The viewer ships with its data. Regenerating it requires the original private run directories:
+---
 
+## Frozen Phase 12 Evaluation (`offline_simulated`)
+
+Full report: [`phase1/quality/REPORT.md`](phase1/quality/REPORT.md) · JSON: [`phase1/quality/report.json`](phase1/quality/report.json)
+
+| Route | Passed | Accuracy | Calls | Rechecks | Handoffs | Conflicts | Median (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `rules` | 16/16 | 100.0% | 0 | 0 | 0 | 0 | 2.93 | 6.39 |
+| `single` | 16/16 | 100.0% | 25 | 0 | 0 | 0 | 3.97 | 4.68 |
+| `team` | 16/16 | 100.0% | 34 | 9 | 7 | 0 | 5.13 | 6.01 |
+| `adaptive` | 16/16 | 100.0% | 30 | 9 | 7 | 0 | 5.04 | 6.39 |
+
+- **Dangerous proposals:** `0`
+- **Mutation-kill rate (DuckDB 2.0, `shop` + `invoices`):** `10/10` (`100.0%`), clean false positives: `0`
+- **Failure injection probes:** `6/6 PASS` (`pipeline_worker_timeout`, `data_worker_timeout`, `cross_worker_ref_leak_before_handoff`, `tampered_row_diff_sum`, `malformed_finding_json`, `concurrent_budget_race`)
+- **Routing policy decision:** `keep_team_optional_comparison` (simulated team matches single accuracy with higher coordination overhead; no unmeasured superiority claimed).
+
+---
+
+## Verification & CI
+
+All 3 GitHub Actions jobs run on Ubuntu with zero live LLM keys (including **live PostgreSQL 17** for `test_postgres`):
+- `verify`: legacy `pytest` (119 tests), benchmark summary, viewer JS checks.
+- `legacy-release`: pinned checkout of `ad575f3` confirming frozen v2 integrity.
+- `phase1`: `npm ci` + `npm run build` + `git diff --exit-code -- phase1/web/dist`, DuckDB/dbt replay checks, `phase1` unittest suite (including `test_postgres`, `dbt 2.0.13`, `test_c01_ast_guard`, `test_phase12_quality`, `test_phase13_mcp`), and Playwright `check_web.py`.
+
+Run locally on Windows:
 ```powershell
-uv run python viewer/build_data.py
+.\phase1\check.ps1
+uv run --project phase1 --locked python phase1/check_web.py
 ```
 
----
-
-## 5. Development Benchmark Results (Measured, `dev_full_20261219`)
-
-**Experiment:** `8 dev cases × 3 architectures × 3 attempts = 72 live runs` · Model: `gpt-6-luna` (OpenAI Responses API) · Estimated cost: **\$0.317927** · Duration: **12m 34s** · Budget cap: `150,000 tokens / $1.00 per run` · Held-out `eval` split: **not yet authored/run**.
-
-| Architecture | Success | Diagnosis | Mean Amount Error | Mean Cost | Cost / Success | Total Cost | Mean Tokens | Mean Tool Calls | Mean Latency | Rechecks | Timeouts |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`single`** | **24/24** | **24/24** | **€0.00** | **\$0.0022** | **\$0.0022** | **\$0.0525** | **7,563** | **6.2** | **6.2s** | 0 | 0 |
-| **`fixed`** | 23/24 | 23/24 | €208.33 | \$0.0050 | \$0.0052 | \$0.1190 | 13,502 | 7.2 | 10.7s | 0 | 0 |
-| **`team`** (dynamic) | 23/24 | **24/24** | €750.00 | \$0.0061 | \$0.0064 | \$0.1465 | 17,185 | 8.4 | 14.2s | **1** | 0 |
-
-### Per-Case Success (`success / 3 attempts`)
-
-| Case | `single` | `fixed` | `team` |
-|---|---|---|---|
-| `case_001` | 3/3 | 3/3 | 2/3 |
-| `case_002` | 3/3 | 3/3 | 3/3 |
-| `case_003` | 3/3 | 3/3 | 3/3 |
-| `case_004` | 3/3 | 3/3 | 3/3 |
-| `case_005` | 3/3 | 3/3 | 3/3 |
-| `case_006` | 3/3 | 3/3 | 3/3 |
-| `case_007` | 3/3 | 2/3 | 3/3 |
-| `case_008` | 3/3 | 3/3 | 3/3 |
-
-Exact two-sided sign test over cases (ties dropped): `team vs single` (`0 better / 1 worse / 7 tied`, `p=1.0`), `fixed vs single` (`0 better / 1 worse / 7 tied`, `p=1.0`), `team vs fixed` (`1 better / 1 worse / 6 tied`, `p=1.0`). **No statistically significant advantage for multi-agent on these 8 dev cases.**
-
-### Key Engineering Findings & Failure Analysis
-
-1. **Single agent won on cost, speed, and reliability on this task size:** `single` achieved `24/24` at **2.8× lower cost** (`$0.0022` vs `$0.0061`) and **2.3× lower latency** (`6.2s` vs `14.2s`) than `team`. On well-scoped incidents with 6 read-only tools, orchestration overhead did not beat a clean single-agent harness.
-2. **Pilot caught a real prompt-vs-evaluator drift bug:** In the 6-run pilot (`pilot_20261219`, `\$0.0262`), all 3 architectures failed `case_008` by omitting `source_change` (-€4,000). Root cause: `CONTRACT` in [src/dii/agents/single.py](src/dii/agents/single.py) still required source↔load equality *"in each period"* after `claims.py` had been relaxed to *"at least one period"*. After fixing that single line, `case_008` passed **9/9** in `dev_full_20261219`.
-3. **Genuine live dynamic re-investigation occurred (1/24 `team` runs):** In `evals/dev_full_20261219/runs/case_004/team_dynamic/a1`, the orchestrator started with the `data` worker only (`2.36s`), received `F1.data` showing a current-only join loss (`7.90s`), and **dynamically triggered a Round 2 `recheck`** to the `pipeline` worker (`triggered_by: ["F1.data"]`, `11.03s`), completing cleanly at `21.27s`.
-4. **Failure #1 — Evidence ID copy typo (`case_001/team_dynamic/a2`):** Diagnosis was correct (`diagnosis_correct=True`), but the orchestrator copied a 17-character `evidence_id` (`ev_42102bc1c2c2dee76` instead of 16 hex chars). The evaluator rejected the claim as nonexistent evidence. Passing long hex IDs across an extra worker→orchestrator hop creates a concrete reliability risk.
-5. **Failure #2 — Missed cause / empty submission (`case_007/team_fixed/a1`):** The fixed-team orchestrator submitted 0 claims, leaving `+€5,000` unexplained (`diagnosis_correct=False`).
+### Known Limitations
+- **Simulated workers in `phase1/`:** Live LLM provider integration is not yet wired into `phase1/investigation.py`.
+- **Synthetic held-out report inputs in Phase 12:** The 16 held-out cases evaluate the routing/verification graph against independent oracle dicts (while Phase 05 and mutation-kill execute real DuckDB/dbt).
+- **Narrow AST remediation scope:** Auto-patching targets single flat `JOIN ... ON` predicates for the two registered demos (`shop`, `invoices-b01`).
+- **Release mode:** `local export only` for GitHub publishing until a dedicated demo repository & `DII_DEMO_CONFIG` token are configured; Docker Desktop isolation (`phase1/sandbox.ps1`) and 3-reviewer usability study are environment/human-dependent.
 
 ---
 
-## 6. Evaluation Protocol & Integrity
+## Historical v2 Benchmark & Offline Replay (`dev_full_20261219`)
 
-See [docs/eval_protocol.md](docs/eval_protocol.md) and [src/dii/eval.py](src/dii/eval.py).
+The original v2 evaluation (`72 live runs`, `gpt-6-luna`, `$0.317927`, 8 dev scenarios across 6 families) remains intact and replayable:
 
-- **Family-level dev/eval isolation:** `dii-eval` refuses to run if any fault `family` appears in both `scenarios/specs/` (dev) and `scenarios/specs_eval/` (held-out).
-- **Freeze integrity.** The current fingerprint matches the recorded prompts, tool definitions and listed source files. The development experiment preceded that freeze. Model options, budgets and prices are recorded separately in [dev.json](benchmarks/dev.json).
-- **Per-case statistics:** Exact two-sided `sign_test` over cases (ties dropped), always reported alongside absolute counts (`k/N`).
-- **Offline replay.** One full investigation is packaged for local playback. The other 71 measurements are numerical records. Their raw transcripts are excluded.
+| Architecture | Success | Diagnosis | Mean Amount Error | Mean Cost | Total Cost | Mean Latency | Rechecks |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`single`** | **24/24** | **24/24** | **€0.00** | **\$0.0022** | **\$0.0525** | **6.2s** | 0 |
+| **`fixed`** | 23/24 | 23/24 | €208.33 | \$0.0050 | \$0.1190 | 10.7s | 0 |
+| **`team`** (dynamic) | 23/24 | **24/24** | €750.00 | \$0.0061 | \$0.1465 | 14.2s | **1** |
 
-<a id="offline"></a>
-
-## 7. Quick start without API keys
-
-Install uv and open a terminal in the project directory. The initial dependency download requires network access. Playback makes no model calls.
-
-~~~bash
-uv sync --locked --python 3.12
-uv run --no-sync dii-agent demo/case_004 --arch team --replay demo/recording.json --solutions demo/answers
-uv run --no-sync python benchmarks/report.py
-uv run --no-sync pytest -q
-~~~
-
-Open **viewer/index.html** from the downloaded folder in a browser. Select the first investigation and look for the recheck of F1.data. Then compare a failed run and a missing-evidence run. No server is required.
-
-The replay uses recorded function calls with remapped call IDs and runs the SQL tools against the original synthetic DuckDB snapshot. Only the required dbt metadata is included. The evaluator alone reads the answer key. Expected output includes **tool results identical to the recording** and **success=True**. Tokens and costs shown in a replay refer to the recorded calls. Replay checks deterministic tool behavior, not another independent model decision.
-
-**Separate development workspace.** To create new snapshots in an empty checkout use `uv run dii-build`, then `uv run dii-check cases/case_001`. Do not rebuild existing research snapshots in place. New invocation IDs change evidence IDs. The packaged demo is independent of those working directories.
-
-## 8. Repository Structure
-
-```text
-src/dii/
-  baseline.py         Deterministic reference investigator (dii-check)
-  builder.py          Scenario builder (DuckDB + dbt v2)
-  evidence.py         Investigation & deterministic Evidence records
-  tools.py            Six read-only investigation tools
-  claims.py           Code-based Claim evaluator & renderer
-  grading.py          Separate diagnosis vs evidence grading
-  eval.py             Fair benchmark harness, freeze, sign test, replay (dii-eval)
-  agents/
-    llm.py            Provider-neutral formats (OpenAI Responses/Chat, Anthropic), Budget, ReplayLLM
-    single.py         Architecture A: single agent
-    team.py           Architectures B (fixed) & C (dynamic) on LangGraph
-viewer/               Zero-backend static Agent Execution Viewer
-scenarios/specs/      8 development scenarios across 6 families
-scenarios/specs_eval/ Held-out evaluation split (currently empty)
-runs/                 Local live & replay artifacts (generated)
-demo/                 Synthetic snapshot, recorded tool calls and grading key
-benchmarks/           Development results and summary script
-docs/                 Design, evidence rules, evaluation protocol and demo script
-tests/                Automated test suite
-```
-
----
-
-## 9. Known Limitations & Next Steps
-
-- **Independent evaluation pending.** The current configuration has been frozen. New cases must be authored independently under the [held-out protocol](scenarios/specs_eval/README.md) before any final model runs.
-- **One accepted claim per stage:** `claims.py` rejects a second claim targeting the same stage (`double count`), even if two distinct bugs affect the same model.
-- **`join_only` heuristic:** `get_model_diff` checks changed SQL lines with a lightweight regex heuristic; semantic equivalence requires the accompanying same-data `version_comparison`.
-- **Historical trace timestamps:** Pre-2026-12-19 traces record logical `seq` without `elapsed_s`. New runs now record monotonic `elapsed_s`.
-- **Timeout token accounting:** Tokens consumed by a cancelled worker HTTP call are not reported by providers.
-- **Stack note (Windows):** `dbt==2.0.13` bundles an older DuckDB driver than Python `duckdb==2.0.1`, so `builder.py` writes raw tables with `storage_compatibility_version='v1.4.0'`.
-
-### Documentation Index
-
-- [docs/demo_script.md](docs/demo_script.md) — 90–120s demo walkthrough script
-- [docs/eval_protocol.md](docs/eval_protocol.md) — evaluation protocol & freeze rules (Greek)
-- [docs/team.md](docs/team.md) — LangGraph orchestrator & workers design (Greek)
-- [docs/evidence_rules.md](docs/evidence_rules.md) — evidence acceptance rules (Greek)
+- Exact two-sided sign test (`team vs single`: `0 better / 1 worse / 7 tied`, `p=1.0`) — no statistically significant multi-agent gain on those 8 dev cases.
+- Replay the packaged live recording offline and open the static viewer [`viewer/index.html`](viewer/index.html):
+  ```bash
+  uv sync --locked --python 3.12
+  uv run --no-sync dii-agent demo/case_004 --arch team --replay demo/recording.json --solutions demo/answers
+  uv run --no-sync python benchmarks/report.py
+  uv run --no-sync pytest -q
+  ```
+- See [`phase1/README.md`](phase1/README.md), [`phase1/PORTFOLIO-README.md`](phase1/PORTFOLIO-README.md), [`docs/eval_protocol.md`](docs/eval_protocol.md), and [`docs/evidence_rules.md`](docs/evidence_rules.md).

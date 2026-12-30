@@ -2,6 +2,8 @@
 
 from .ast_sql_guard import (
     JoinDescriptor,
+    LeftJoinCollapseFinding,
+    detect_left_join_null_rejection,
     extract_joins,
     verify_patch_is_join_only,
 )
@@ -43,6 +45,7 @@ __all__ = [
     "GenAISpanRecorder",
     "HandoffPacket",
     "JoinDescriptor",
+    "LeftJoinCollapseFinding",
     "ModelPricing",
     "ReservationLedger",
     "TokenReservationRequest",
@@ -50,6 +53,7 @@ __all__ = [
     "VerificationReport",
     "build_duckdb_2_hardening_sql",
     "compute_counterfactual_attribution",
+    "detect_left_join_null_rejection",
     "extract_joins",
     "generate_dbt_unit_test_yaml",
     "isolated_dbt_env",
