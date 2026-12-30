@@ -71,7 +71,8 @@ Full report: [`phase1/quality/REPORT.md`](phase1/quality/REPORT.md) · JSON: [`p
 
 - **Dangerous proposals:** `0`
 - **Mutation-kill rate (DuckDB 2.0, `shop` + `invoices`):** `10/10` (`100.0%`), clean false positives: `0`
-- **Failure injection probes:** `6/6 PASS` (`pipeline_worker_timeout`, `data_worker_timeout`, `cross_worker_ref_leak_before_handoff`, `tampered_row_diff_sum`, `malformed_finding_json`, `concurrent_budget_race`)
+- **Failure injection probes:** `7/7 PASS` (`pipeline_worker_timeout`, `data_worker_timeout`, `cross_worker_ref_leak_before_handoff`, `tampered_row_diff_sum`, `malformed_finding_json`, `concurrent_budget_race`, `scenario_c01_left_join_where_collapse`)
+- **Real DuckDB 2.0 & OTel replay checks:** `3/3 PASS` (`shop_case_004_real_duckdb`, `invoices_b01_real_duckdb`, `otel_genai_span_export`)
 - **Routing policy decision:** `keep_team_optional_comparison` (simulated team matches single accuracy with higher coordination overhead; no unmeasured superiority claimed).
 
 ---
@@ -93,7 +94,7 @@ uv run --project phase1 --locked python phase1/check_web.py
 - **Simulated workers in `phase1/`:** Live LLM provider integration is not yet wired into `phase1/investigation.py`.
 - **Synthetic held-out report inputs in Phase 12:** The 16 held-out cases evaluate the routing/verification graph against independent oracle dicts (while Phase 05 and mutation-kill execute real DuckDB/dbt).
 - **Narrow AST remediation scope:** Auto-patching targets single flat `JOIN ... ON` predicates for the two registered demos (`shop`, `invoices-b01`).
-- **Release mode:** `local export only` for GitHub publishing until a dedicated demo repository & `DII_DEMO_CONFIG` token are configured; Docker Desktop isolation (`phase1/sandbox.ps1`) and 3-reviewer usability study are environment/human-dependent.
+- **Release mode:** `local export only` for GitHub publishing until a dedicated demo repository & `DII_DEMO_CONFIG` token are configured. Isolated Docker validation (`phase1/sandbox.ps1`) is **verified end-to-end** on Docker Desktop 29.10.1 (`--network=none --read-only --cap-drop=ALL`, both `shop` and `invoices-b01`). External 3-reviewer usability study remains pending.
 
 ---
 

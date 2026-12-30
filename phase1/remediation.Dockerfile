@@ -11,9 +11,12 @@ ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 \
 COPY dbt_project/profiles.yml dbt_project/dbt_project.yml /tmp/bootstrap/
 RUN mkdir -p /tmp/bootstrap/models && echo 'select 1 as n' > /tmp/bootstrap/models/probe.sql && \
     cd /tmp/bootstrap && DII_DUCKDB_PATH=/tmp/probe.duckdb dbt run --profiles-dir . --no-version-check && \
-    find /root -type f -name '*duckdb*.so' -exec cp {} /app/.venv/bin/duckdb.so \; && \
-    test -s /app/.venv/bin/duckdb.so && \
-    ln -s duckdb.so /app/.venv/bin/libduckdb.so
+    driver="$(find /root/.cache/com.getdbt/adbc -type f -name 'libadbc_driver_duckdb-*.so' | head -n 1)" && \
+    test -s "$driver" && \
+    cp "$driver" /usr/local/lib/libduckdb.so && \
+    ln -sf /usr/local/lib/libduckdb.so /usr/local/lib/duckdb.so && \
+    ldconfig && \
+    rm -rf /tmp/bootstrap /tmp/probe.duckdb
 COPY demo/case_004/ demo/case_004/
 COPY dbt_project/ dbt_project/
 COPY phase1/*.py phase1/

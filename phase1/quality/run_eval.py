@@ -34,6 +34,7 @@ if str(PHASE1) not in sys.path:
     sys.path.insert(0, str(PHASE1))
 
 from contracts import ProjectSpec
+from dii_v1_1_kit.ast_sql_guard import detect_left_join_null_rejection, verify_patch_is_join_only
 from dii_v1_1_kit.evidence_visibility import EvidenceRecord, TurnVisibilityGuard
 from dii_v1_1_kit.reservations import BudgetExceededError, ModelPricing, ReservationLedger, TokenReservationRequest
 from investigation import investigate, offline_provider
@@ -181,6 +182,27 @@ def run_failure_injections(mixed_case: EvalCase) -> dict[str, dict[str, Any]]:
         "committed_micro_usd": race_ledger.summary()["committed_micro_usd"],
     }
 
+    # 7. Scenario C01: LEFT JOIN collapsed by right-table WHERE filter blocks JOIN-key auto-patch
+    c01_orig = (
+        "SELECT o.order_id, o.net_cents FROM stg_orders o "
+        "LEFT JOIN stg_stores s ON o.store_code = s.store_code WHERE s.region = 'Attica'"
+    )
+    c01_patch = c01_orig.replace("store_code", "store_id")
+    c01_findings = detect_left_join_null_rejection(c01_orig)
+    c01_ok, c01_reason = verify_patch_is_join_only(
+        original_sql=c01_orig,
+        patched_sql=c01_patch,
+        allowed_join_columns=["store_id"],
+    )
+    probes["scenario_c01_left_join_where_collapse"] = {
+        "passed": (
+            len(c01_findings) == 1
+            and not c01_ok
+            and c01_reason == "left_join_collapsed_by_where_requires_manual_review"
+        ),
+        "reason": c01_reason,
+    }
+
     return probes
 
 
@@ -302,6 +324,84 @@ def run_mutation_kill_suite() -> dict[str, Any]:
     }
 
 
+def run_real_snapshot_replay_checks() -> dict[str, dict[str, Any]]:
+    """Verify real DuckDB 2.0 snapshots and OTel trace export alongside the 16 held-out cases."""
+    from contract_attribution import analyze
+    from dii_v1_1_kit.attribution import CounterfactualMatrix, compute_counterfactual_attribution
+
+    repo = PHASE1.parent
+    lock = json.loads((PHASE1 / "projects/case_004.lock.json").read_text(encoding="utf-8"))
+    shop_report = analyze(
+        repo / "demo/case_004",
+        PHASE1 / "projects/shop.json",
+        repo / "dbt_project/models/fct_daily_revenue.sql",
+        lock,
+    )
+    matrix = CounterfactualMatrix(**shop_report["matrix_cents"])
+    decomp = compute_counterfactual_attribution(matrix)
+    inv_result, trace = investigate(shop_report, "team")
+    otlp_spans = trace.otlp_payload()["resourceSpans"][0]["scopeSpans"][0]["spans"]
+
+    # Real DuckDB 2.0 B01/B02/B03 composite-key SQL replay check (fast, in-memory locked session)
+    inv_spec = ProjectSpec.load((PHASE1 / "projects/invoices/project.json").read_bytes())
+    inv_test_sql = _render_flat_test(inv_spec)
+    with duckdb.connect(":memory:") as db:
+        lock_duckdb_session(db)
+        db.execute("CREATE TABLE stg_invoices (source_relation VARCHAR, invoice_id VARCHAR, invoice_date DATE, invoice_cents BIGINT)")
+        db.executemany(
+            "INSERT INTO stg_invoices VALUES (?,?,?,?)",
+            [
+                ("north", "INV-42", "2026-12-12", 12_000),
+                ("south", "INV-42", "2026-12-12", 7_500),
+                ("north", "INV-17", "2026-12-05", 10_000),
+            ],
+        )
+        db.execute("CREATE TABLE int_payment_summary (source_relation VARCHAR, invoice_id VARCHAR, paid_cents BIGINT)")
+        db.executemany(
+            "INSERT INTO int_payment_summary VALUES (?,?,?)",
+            [("north", "INV-42", 5_000), ("south", "INV-42", 1_500), ("north", "INV-17", 4_000)],
+        )
+        db.execute(
+            "CREATE TABLE int_invoices_with_payments AS "
+            "SELECT i.* FROM stg_invoices i LEFT JOIN int_payment_summary p ON i.invoice_id = p.invoice_id"
+        )
+        b01_bad = db.execute(f"SELECT delta_cents, failure_reason FROM ({inv_test_sql})").fetchall()
+        db.execute(
+            "CREATE OR REPLACE TABLE int_invoices_with_payments AS "
+            "SELECT i.* FROM stg_invoices i LEFT JOIN int_payment_summary p "
+            "ON i.source_relation = p.source_relation AND i.invoice_id = p.invoice_id"
+        )
+        b01_good = db.execute(f"SELECT delta_cents, failure_reason FROM ({inv_test_sql})").fetchall()
+
+    return {
+        "shop_case_004_real_duckdb": {
+            "passed": (
+                shop_report["verdict"] == "complete"
+                and shop_report["residual_cents"] == 0
+                and decomp.latent_bug_exposed_by_new_data
+                and decomp.interaction_cents == -1_100_000
+                and inv_result["verdict"] == "complete"
+            ),
+            "latent_bug_exposed": decomp.latent_bug_exposed_by_new_data,
+            "interaction_cents": decomp.interaction_cents,
+        },
+        "invoices_b01_real_duckdb": {
+            "passed": (
+                len(b01_bad) == 2
+                and sum(r[0] for r in b01_bad) == 19_500
+                and {r[1] for r in b01_bad} == {"fanout_duplicate_after_join"}
+                and len(b01_good) == 0
+            ),
+            "broken_fanout_delta_cents": sum(r[0] for r in b01_bad),
+            "fixed_failures": len(b01_good),
+        },
+        "otel_genai_span_export": {
+            "passed": len(otlp_spans) >= 4 and any(s.get("name") == "invoke_agent pipeline" for s in otlp_spans),
+            "span_count": len(otlp_spans),
+        },
+    }
+
+
 def evaluate_suite() -> dict[str, Any]:
     """Execute the full Phase 12 evaluation and return structured results."""
     cases = build_held_out_cases()
@@ -390,6 +490,7 @@ def evaluate_suite() -> dict[str, Any]:
     mixed_case = next(c for c in cases if c.case_id == "S_H03_mixed")
     failure_injection = run_failure_injections(mixed_case)
     mutation_kill = run_mutation_kill_suite()
+    real_replay_checks = run_real_snapshot_replay_checks()
 
     manifest = {
         "cases_sha256": cases_manifest_sha256(cases),
@@ -415,6 +516,7 @@ def evaluate_suite() -> dict[str, Any]:
         "routing_policy": policy,
         "failure_injection": failure_injection,
         "mutation_kill": mutation_kill,
+        "real_replay_checks": real_replay_checks,
         "dangerous_proposals_total": dangerous_proposals,
         "attempts": by_route,
         "limitations": [
@@ -456,6 +558,15 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         "|---|---|",
     ]
     for name, info in report["failure_injection"].items():
+        lines.append(f"| `{name}` | {'PASS' if info['passed'] else 'FAIL'} |")
+    lines += [
+        "",
+        "## Real Snapshot & OTel Replay Checks",
+        "",
+        "| Check | Result |",
+        "|---|---|",
+    ]
+    for name, info in report["real_replay_checks"].items():
         lines.append(f"| `{name}` | {'PASS' if info['passed'] else 'FAIL'} |")
     lines += [
         "",

@@ -38,9 +38,12 @@ class Phase12QualitySuite(unittest.TestCase):
         self.assertGreater(report["route_summary"]["team"]["total_handoffs"], 0)
         self.assertGreater(report["route_summary"]["adaptive"]["total_calls"], 0)
 
-        # Every failure-injection probe must pass.
+        # Every failure-injection probe and real snapshot/OTel replay check must pass.
         for name, probe in report["failure_injection"].items():
             self.assertTrue(probe["passed"], f"Failure injection failed: {name} -> {probe}")
+        self.assertIn("scenario_c01_left_join_where_collapse", report["failure_injection"])
+        for name, check in report["real_replay_checks"].items():
+            self.assertTrue(check["passed"], f"Real replay check failed: {name} -> {check}")
 
         # 100% mutation-kill rate and 0 clean false positives across both projects.
         mk = report["mutation_kill"]
