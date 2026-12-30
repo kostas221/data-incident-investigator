@@ -183,6 +183,9 @@ class GuardedCallResult:
     late_arrival: bool = False
     attempts: int = 1
     actual_micro_usd: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
 
 
 @dataclass
@@ -318,6 +321,7 @@ def guarded_llm_dispatch(
             late=is_late,
         )
 
+        actual_input = resp.uncached_input_tokens + resp.cached_input_tokens
         if is_late:
             reason = (
                 "deadline_expired_late_response"
@@ -337,6 +341,9 @@ def guarded_llm_dispatch(
                 late_arrival=True,
                 attempts=attempt,
                 actual_micro_usd=actual_usd,
+                input_tokens=actual_input,
+                output_tokens=resp.output_tokens,
+                reasoning_tokens=resp.reasoning_tokens,
             )
 
         if resp.raw_json is None or not resp.raw_json.strip():
@@ -345,6 +352,9 @@ def guarded_llm_dispatch(
                 reservation_id=res_id,
                 attempts=attempt,
                 actual_micro_usd=actual_usd,
+                input_tokens=actual_input,
+                output_tokens=resp.output_tokens,
+                reasoning_tokens=resp.reasoning_tokens,
             )
 
         try:
@@ -360,6 +370,9 @@ def guarded_llm_dispatch(
                 rejection_reason=f"malformed_json:{exc}",
                 attempts=attempt,
                 actual_micro_usd=actual_usd,
+                input_tokens=actual_input,
+                output_tokens=resp.output_tokens,
+                reasoning_tokens=resp.reasoning_tokens,
             )
 
         ok, why = visibility.validate_submission(
@@ -374,6 +387,9 @@ def guarded_llm_dispatch(
                 rejection_reason=why,
                 attempts=attempt,
                 actual_micro_usd=actual_usd,
+                input_tokens=actual_input,
+                output_tokens=resp.output_tokens,
+                reasoning_tokens=resp.reasoning_tokens,
             )
 
         return GuardedCallResult(
@@ -382,6 +398,9 @@ def guarded_llm_dispatch(
             accepted_finding=finding,
             attempts=attempt,
             actual_micro_usd=actual_usd,
+            input_tokens=actual_input,
+            output_tokens=resp.output_tokens,
+            reasoning_tokens=resp.reasoning_tokens,
         )
 
     return GuardedCallResult(status=last_status, reservation_id=last_res_id, attempts=max_attempts)

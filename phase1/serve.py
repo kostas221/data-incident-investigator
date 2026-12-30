@@ -7,6 +7,7 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlparse
 
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Query, Request
@@ -55,6 +56,16 @@ def create_app(location, postgres=False, workers=1):
 
     app = FastAPI(title="Data Incident Investigator", version="1.1", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+
+    @app.middleware("http")
+    async def reject_cross_origin_mutations(request: Request, call_next):
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            origin = request.headers.get("origin")
+            if origin is not None:
+                parsed = urlparse(origin)
+                if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"localhost", "127.0.0.1", "testserver"}:
+                    return JSONResponse({"detail": "Cross-origin mutation rejected"}, status_code=403)
+        return await call_next(request)
 
     @app.exception_handler(Conflict)
     async def conflict(request, exc):

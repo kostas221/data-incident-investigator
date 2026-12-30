@@ -1,6 +1,7 @@
 """Offline remediation for two registered replay bases. Never writes to a checkout."""
 import argparse
 import json
+import re
 import shutil
 import tempfile
 from collections import Counter
@@ -144,8 +145,13 @@ def propose(preset, spec, report, run):
                 "assumptions": [spec.eligible_rows, "Reviewed historical JOIN remains the intended policy"]}
 
 
+_ON_CLAUSE_RE = re.compile(
+    r"(?is)(\bon\s+)(.+?)(?=\s*(?:\b(?:where|group\s+by|having|order\s+by|limit|qualify|union|intersect|except)\b|--|/\*|;|$))"
+)
+
+
 def transform(original, reference, bindings, keys):
-    """Build only the new ON expression and retain all other source bytes, including dbt refs."""
+    """Replace only the JOIN ON predicate while preserving all surrounding dbt source bytes."""
     sql = select_sql(original, bindings)
     tree = sqlglot.parse_one(sql, read="duckdb")
     joins = tree.args.get("joins", [])
@@ -155,11 +161,12 @@ def transform(original, reference, bindings, keys):
     right = joins[0].this.alias_or_name
     predicate = exp.and_(*(exp.EQ(this=exp.column(k, table=left),
                                   expression=exp.column(k, table=right)) for k in keys))
-    lines = original.decode().splitlines(keepends=True)
-    if not lines[-1].startswith("    on "):
+    text = original.decode("utf-8")
+    matches = list(_ON_CLAUSE_RE.finditer(text))
+    if len(matches) != 1:
         raise ContractError("Unsupported source layout")
-    lines[-1] = "    on " + predicate.sql(dialect="duckdb") + "\n"
-    candidate = "".join(lines).encode()
+    match = matches[0]
+    candidate = (text[: match.start(2)] + predicate.sql(dialect="duckdb") + text[match.end(2) :]).encode("utf-8")
     compiled = select_sql(candidate, bindings)
     ok, reason = verify_patch_is_join_only(original_sql=sql, patched_sql=compiled, allowed_join_columns=keys)
     if not ok or compiled != select_sql(reference, bindings):
@@ -184,7 +191,10 @@ def locked_replay(snapshot, spec, sql, reference):
 
 def validate(project, snapshot, spec, report, preset, bundle, broken, patched, expected):
     checks = []
-    existing = next((project / "tests").glob("*.sql")).stem
+    existing_tests = sorted(path.stem for path in (project / "tests").glob("*.sql"))
+    if not existing_tests:
+        raise ContractError("Missing existing regression test")
+    existing = existing_tests[0]
     failures = Counter((*item["key"], POLICIES[preset][2], item["current_delta_cents"])
                        for item in report["row_diff"])
     period = report["current_period"]
@@ -206,11 +216,12 @@ def validate(project, snapshot, spec, report, preset, bundle, broken, patched, e
             elif Counter(db.execute(f"select * from {relation(spec.observed_relation)}").fetchall()) != expected:
                 raise ContractError("Unexpected model rows")
         if not red:
-            code, log = run_dbt(proj, env, "test", "--select", existing)
+            code, log = run_dbt(proj, env, "test", "--select", *existing_tests)
             if code:
                 raise RuntimeError(log)
             results = json_object((target / "run_results.json").read_bytes())["results"]
-            if len(results) != 1 or results[0]["status"] != "pass" or existing not in results[0]["unique_id"]:
+            passed_ids = [r["unique_id"] for r in results if r["status"] == "pass"]
+            if len(results) != len(existing_tests) or len(passed_ids) != len(existing_tests):
                 raise ContractError("Missing existing regression test")
         checks.append({"stage": ("reintroduced" if checks else "red") if red else "green",
                            "cents": total[0][0], "status": result["status"], "dbt_version": result["dbt_version"]})
@@ -220,7 +231,8 @@ def validate(project, snapshot, spec, report, preset, bundle, broken, patched, e
                                    inspect_variant=inspect)
     if len({c["dbt_version"] for c in checks}) != 1:
         raise ContractError("Inconsistent dbt versions")
-    return dict(results, checks=checks, existing_test=existing, full_rows_verified=sum(expected.values()))
+    return dict(results, checks=checks, existing_test=existing, existing_tests=existing_tests,
+                full_rows_verified=sum(expected.values()))
 
 
 def remediate(preset):

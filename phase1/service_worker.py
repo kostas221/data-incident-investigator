@@ -6,6 +6,7 @@ os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
 import asyncio
 import json
 import logging
+import re
 import tempfile
 from collections import Counter
 from contextlib import asynccontextmanager, suppress
@@ -182,6 +183,13 @@ async def execute(store, saver, job, token):
                   evidence_hash=fingerprint(evidence))
 
 
+_SECRET_PATTERN = re.compile(r"(?i)(?:sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{16,}|bearer\s+[a-z0-9._-]{12,})")
+
+
+def _redact_error(exc: BaseException) -> str:
+    return _SECRET_PATTERN.sub("[REDACTED]", str(exc))[:500]
+
+
 async def work_once(store, saver):
     claimed = await asyncio.to_thread(store.claim)
     if not claimed:
@@ -198,7 +206,7 @@ async def work_once(store, saver):
     except LostLease:
         pass
     except Exception as exc:  # noqa: BLE001 - record job failure without leaking provider or dbt payloads
-        LOG.error("Job %s stopped (%s)", rid, type(exc).__name__)
+        LOG.error("Job %s stopped (%s: %s)", rid, type(exc).__name__, _redact_error(exc))
         with suppress(LostLease):
             await asyncio.to_thread(store.advance, rid, token, "failed", error=type(exc).__name__)
     finally:

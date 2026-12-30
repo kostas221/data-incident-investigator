@@ -242,6 +242,12 @@ class Investigation:
                     result.accepted_finding, finding_id=f"{task.role}:{task.axis}:{task.turn}",
                 ))
             span.attributes["dii.call.status"] = result.status.value
+            span.attributes["gen_ai.request.model"] = "offline_simulated"
+            span.attributes["gen_ai.usage.input_tokens"] = result.input_tokens
+            span.attributes["gen_ai.usage.output_tokens"] = result.output_tokens
+            span.attributes["gen_ai.response.finish_reasons"] = (
+                "stop" if result.status in {CallStatus.OK, CallStatus.OK_EMPTY} else result.status.value.lower()
+            )
             if result.status not in {CallStatus.OK, CallStatus.OK_EMPTY}:
                 span.status = "ERROR"
                 span.attributes["error.type"] = result.status.value
