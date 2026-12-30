@@ -177,6 +177,45 @@ class AuditHardeningTests(unittest.TestCase):
             finally:
                 store.db.close()
 
+    def test_project_spec_remediation_policy_loaded_from_json_and_validated(self):
+        from contracts import ContractError, ProjectSpec
+
+        shop = ProjectSpec.load((PROJECT / "projects/shop.json").read_bytes())
+        inv = ProjectSpec.load((PROJECT / "projects/invoices/project.json").read_bytes())
+        self.assertEqual(shop.remediation_policy.allowed_join_columns, ("store_id",))
+        self.assertEqual(inv.remediation_policy.allowed_join_columns, ("source_relation", "invoice_id"))
+
+        bad_raw = json.loads((PROJECT / "projects/shop.json").read_text(encoding="utf-8"))
+        bad_raw["remediation_policy"]["extra"] = 1
+        with self.assertRaises(ContractError):
+            ProjectSpec.load(json.dumps(bad_raw).encode("utf-8"))
+
+    def test_event_condition_wakeup_on_commit(self):
+        import threading
+        from service_store import Store
+        from service_worker import catalog
+
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(str(Path(folder) / "wake.sqlite"))
+            try:
+                with store.transaction():
+                    inc = store.incident(catalog()[0])
+                token = store.event_token()
+                result: dict[str, int] = {}
+
+                def waiter():
+                    result["next"] = store.wait_for_event(token, timeout=3.0)
+
+                t = threading.Thread(target=waiter)
+                t.start()
+                with store.transaction():
+                    store.enqueue(inc["incident_id"], {"route": "rules"})
+                t.join(timeout=2.0)
+                self.assertFalse(t.is_alive())
+                self.assertGreater(result["next"], token)
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

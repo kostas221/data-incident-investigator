@@ -29,10 +29,14 @@ from investigation import investigate
 from test_generator import build_minimal_unit_test_bundle, verify_bundle_in_dbt
 
 HERE = Path(__file__).resolve().parent
-POLICIES = {
-    "shop": (("store_id",), "missing_key", "missing_row_after_join"),
-    "invoices-b01": (("source_relation", "invoice_id"), "fanout", "fanout_duplicate_after_join"),
-}
+PRESETS = ("shop", "invoices-b01")
+
+
+def _policy_for(spec: ProjectSpec) -> tuple[tuple[str, ...], str, str]:
+    policy = spec.remediation_policy
+    if policy is None:
+        raise ContractError(f"Project {spec.project_id} declares no remediation_policy")
+    return (policy.allowed_join_columns, policy.row_diff_reason, policy.singular_failure_reason)
 
 
 def fingerprint(value):
@@ -126,7 +130,7 @@ def prepare(preset, root, project):
 
 
 def propose(preset, spec, report, run):
-    keys, reason, _ = POLICIES[preset]
+    keys, reason, _ = _policy_for(spec)
     if (report["verdict"] != "complete" or run["verdict"] != "complete"
             or run["case_id"] != report["case_id"] or run["snapshot_sha256"] != report["input_sha256"]["snapshot"]
             or run["residual_cents"] != 0 or report["residual_cents"] != 0
@@ -195,7 +199,7 @@ def validate(project, snapshot, spec, report, preset, bundle, broken, patched, e
     if not existing_tests:
         raise ContractError("Missing existing regression test")
     existing = existing_tests[0]
-    failures = Counter((*item["key"], POLICIES[preset][2], item["current_delta_cents"])
+    failures = Counter((*item["key"], _policy_for(spec)[2], item["current_delta_cents"])
                        for item in report["row_diff"])
     period = report["current_period"]
     cols = ", ".join(spec.business_key)
@@ -272,7 +276,7 @@ def remediate(preset):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("preset", choices=POLICIES)
+    parser.add_argument("preset", choices=PRESETS)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     payload = json.dumps(remediate(args.preset), indent=2) + "\n"

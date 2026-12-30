@@ -6,10 +6,11 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from threading import RLock
+from threading import Condition, RLock, local
 from uuid import uuid4
 
 import psycopg
+from psycopg_pool import ConnectionPool
 
 TERMINAL = {"complete", "partial", "abstained", "cancelled", "failed", "ready_for_review", "rejected",
             "approved", "stale", "publishing", "published"}
@@ -41,12 +42,34 @@ def fingerprint(obj):
     return sha256(encode(obj).encode()).hexdigest()
 
 
+class _PoolClosable:
+    """Thin compatibility shim so existing callers can invoke `store.db.close()`."""
+
+    def __init__(self, pool: ConnectionPool) -> None:
+        self._pool = pool
+
+    def close(self) -> None:
+        self._pool.close()
+
+
 class Store:
     def __init__(self, location, postgres=False):
         self.pg = postgres
+        self.location = location
         self.lock = RLock()
+        self._local = local()
+        self._cond = Condition()
+        self._event_seq = 0
+        self._pool: ConnectionPool | None = None
         if postgres:
-            self.db = psycopg.connect(location, autocommit=True)
+            self._pool = ConnectionPool(
+                location,
+                min_size=1,
+                max_size=8,
+                open=True,
+                kwargs={"autocommit": True},
+            )
+            self.db = _PoolClosable(self._pool)
         else:
             self.db = sqlite3.connect(location, isolation_level=None, check_same_thread=False, timeout=10)
             self.db.execute("PRAGMA journal_mode=WAL")
@@ -69,19 +92,81 @@ class Store:
                     elif version == 3:
                         self.sql("UPDATE dii_requests SET created_at=? WHERE created_at IS NULL", time.time())
 
+    def close(self) -> None:
+        self.db.close()
+
+    def _notify_local(self) -> None:
+        with self._cond:
+            self._event_seq += 1
+            self._cond.notify_all()
+
+    def event_token(self) -> int:
+        with self._cond:
+            return self._event_seq
+
+    def wait_for_event(self, seen_token: int, timeout: float = 1.0) -> int:
+        """Wait for a new local event notification (instant wakeup) or timeout."""
+        with self._cond:
+            if self._event_seq == seen_token:
+                self._cond.wait(timeout=timeout)
+            return self._event_seq
+
     def sql(self, stmt, *args):
-        return self.db.execute(stmt.replace("?", "%s") if self.pg else stmt, args)
+        conn = getattr(self._local, "conn", None) if self.pg else self.db
+        if self.pg:
+            if conn is None:
+                assert self._pool is not None
+                with self._pool.connection() as temp_conn:
+                    return temp_conn.execute(stmt.replace("?", "%s"), args)
+            return conn.execute(stmt.replace("?", "%s"), args)
+        return self.db.execute(stmt, args)
 
     @contextmanager
     def transaction(self, write=True):
+        if self.pg:
+            assert self._pool is not None
+            depth = getattr(self._local, "tx_depth", 0)
+            if depth > 0:
+                self._local.tx_depth = depth + 1
+                try:
+                    yield
+                finally:
+                    self._local.tx_depth = depth
+                return
+            with self._pool.connection() as conn:
+                self._local.conn = conn
+                self._local.tx_depth = 1
+                self._local.dirty_events = False
+                conn.execute("BEGIN")
+                try:
+                    yield
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                finally:
+                    dirty = getattr(self._local, "dirty_events", False)
+                    self._local.conn = None
+                    self._local.tx_depth = 0
+                    self._local.dirty_events = False
+                if dirty:
+                    self._notify_local()
+            return
+
         with self.lock:
-            self.sql("BEGIN" if self.pg or not write else "BEGIN IMMEDIATE")
+            self._local.dirty_events = False
+            self.db.execute("BEGIN" if not write else "BEGIN IMMEDIATE")
             try:
                 yield
-                self.sql("COMMIT")
+                self.db.execute("COMMIT")
             except BaseException:
-                self.sql("ROLLBACK")
+                self.db.execute("ROLLBACK")
                 raise
+            finally:
+                dirty = getattr(self._local, "dirty_events", False)
+                self._local.dirty_events = False
+            if dirty:
+                self._notify_local()
 
     def request(self, key, signature, action):
         with self.transaction():
@@ -162,6 +247,9 @@ class Store:
         event = {"run_id": rid, "sequence": version + 1, "role": role, "kind": kind, "occurred_at": now(),
                      "correlation_id": rid, "payload": payload}
         self.sql("INSERT INTO dii_events VALUES (?,?,?)", rid, version + 1, encode(event))
+        if self.pg:
+            self.sql("SELECT pg_notify('dii_events', ?)", rid)
+        self._local.dirty_events = True
 
     def events(self, rid, after):
         with self.transaction(False):

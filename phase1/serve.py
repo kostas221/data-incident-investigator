@@ -153,10 +153,12 @@ def create_app(location, postgres=False, workers=1):
                     break
                 if position >= version:
                     idle = 0 if rows else idle + 1
-                    if idle >= 75:
+                    if idle >= 15:
                         yield ": keepalive\n\n"
                         idle = 0
-                    await asyncio.sleep(.2)
+                    # Wake immediately on commit notifications (fallback timeout covers cross-process PG workers).
+                    seen = store().event_token()
+                    await asyncio.to_thread(store().wait_for_event, seen, 1.0)
                 page = await asyncio.to_thread(store().events, rid, position)
 
         return StreamingResponse(stream(), media_type="text/event-stream",

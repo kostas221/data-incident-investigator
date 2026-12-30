@@ -9,7 +9,7 @@
     "projects/invoices/dbt/profiles.yml": "a1721c4b90bf4ebd09bcbf0425692072c8caab03755a706fa9997851d34160e8",
     "projects/invoices/dbt/tests/assert_invoice_composite_join_preserves_grain.sql": "86effc586b8bb5e4bf2504c7600b2686e916607428204f30c9da56d3b6b4f538",
     "projects/invoices/fixtures/B01.json": "8932dfab0483cff41b01c4cbf45f48f5e3909eb058178e7946086a6da78e8992",
-    "projects/invoices/project.json": "bd30a245ad6e6d8b4200cb61c5d050fa20c904a9cd9514adcac2a949086c1ce1",
+    "projects/invoices/project.json": "4f10b01faecdf0757581b7897a9b4a7b7b637cbb11736a7fc8086dab384f5105",
     "projects/invoices/variants/invoice_id_only.sql": "d05f9b879e3ad79c3b6dd93ba95f31782d3ac942f7e42b93d6ce340df84570ab"
   },
   "shop": {
@@ -21,7 +21,7 @@
     "../dbt_project/models/stg_stores.sql": "6d65c8abeb9ee0504de0fdb33089887e9c6fa82de4dbcc0e85fd1f4c5f90714d",
     "../dbt_project/profiles.yml": "5dcf0e552ed0776599da9402f80937320e16adf7f8432a2effe98cf5fd95afee",
     "../dbt_project/tests/assert_store_join_preserves_orders.sql": "b4d84748705da545e1ab401294c0387cbfe53add97bc1cb2860dcd1b1288f59b",
-    "projects/case_004.lock.json": "c16aee648562a73784c60689e1f4eb9dde50aa2ff61342fddeda380b84a8ba9f",
-    "projects/shop.json": "7e213648f00a418a4361f62dd0be0c4df0ff6076e4b35f11ac856576c6683418"
+    "projects/case_004.lock.json": "5c3b7dbdc686b4047d3bec18532d4d5c107912e53f2d38db029f613228a39659",
+    "projects/shop.json": "3527c435f00612c69dceea931c5abf799825a1cb53e7c8062d6da4a6be9005f3"
   }
 }

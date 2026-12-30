@@ -20,5 +20,10 @@
   "source_relation": "reconciliation.daily_invoice_control",
   "source_recorded_at_column": "available_at",
   "source_count_column": "invoice_count",
-  "additional_load_checks": [["raw.payments", "ingested_at"]]
+  "additional_load_checks": [["raw.payments", "ingested_at"]],
+  "remediation_policy": {
+    "allowed_join_columns": ["source_relation", "invoice_id"],
+    "row_diff_reason": "fanout",
+    "singular_failure_reason": "fanout_duplicate_after_join"
+  }
 }

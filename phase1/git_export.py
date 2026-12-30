@@ -9,7 +9,7 @@ from pathlib import Path
 
 from artifacts import portable_text
 from contracts import ProjectSpec, relation
-from remediation import HERE, POLICIES, stage, transform
+from remediation import HERE, _policy_for, stage, transform
 from review import current
 from service_store import Conflict, fingerprint
 
@@ -57,7 +57,7 @@ def reviewed_files(item, root):
     if sha256(original).hexdigest() != p["base_sha"]:
         raise Conflict("Incident SQL changed")
     bindings = {r.split(".")[1]: relation(r) for r in spec.model_inputs}
-    candidate, _ = transform(original, (project / model).read_bytes(), bindings, POLICIES[preset][0])
+    candidate, _ = transform(original, (project / model).read_bytes(), bindings, _policy_for(spec)[0])
     diff = "".join(unified_diff(original.decode().splitlines(True), candidate.decode().splitlines(True),
                                 fromfile="a/" + model, tofile="b/" + model))
     if diff != p["sql_diff"] or fingerprint(p["tests"]) != p["test_hash"]:

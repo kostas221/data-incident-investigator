@@ -64,6 +64,32 @@ def instant(value: str) -> datetime:
 
 
 @dataclass(frozen=True)
+class RemediationPolicy:
+    allowed_join_columns: tuple[str, ...]
+    row_diff_reason: str
+    singular_failure_reason: str
+
+    @classmethod
+    def from_dict(cls, raw: object) -> RemediationPolicy:
+        if not isinstance(raw, dict):
+            raise ContractError("remediation_policy must be a JSON object")
+        expected_keys = {"allowed_join_columns", "row_diff_reason", "singular_failure_reason"}
+        if set(raw) != expected_keys:
+            raise ContractError(f"remediation_policy must contain exact keys: {sorted(expected_keys)}")
+        cols = raw["allowed_join_columns"]
+        if not isinstance(cols, list) or not cols:
+            raise ContractError("allowed_join_columns must be a non-empty JSON array")
+        clean_cols = tuple(identifier(c) for c in cols)
+        if len(set(clean_cols)) != len(clean_cols):
+            raise ContractError("allowed_join_columns must contain distinct identifiers")
+        return cls(
+            allowed_join_columns=clean_cols,
+            row_diff_reason=identifier(raw["row_diff_reason"]),
+            singular_failure_reason=identifier(raw["singular_failure_reason"]),
+        )
+
+
+@dataclass(frozen=True)
 class ProjectSpec:
     schema_version: int
     project_id: str
@@ -87,6 +113,7 @@ class ProjectSpec:
     source_recorded_at_column: str
     source_count_column: str
     additional_load_checks: tuple[tuple[str, str], ...] = ()
+    remediation_policy: RemediationPolicy | None = None
 
     @classmethod
     def load(cls, raw: bytes) -> ProjectSpec:
@@ -102,6 +129,8 @@ class ProjectSpec:
             ):
                 raise ContractError("additional_load_checks must contain [relation, timestamp_column] pairs")
             fields["additional_load_checks"] = tuple(tuple(check) for check in checks)
+        if "remediation_policy" in fields and fields["remediation_policy"] is not None:
+            fields["remediation_policy"] = RemediationPolicy.from_dict(fields["remediation_policy"])
         try:
             return cls(**fields)
         except TypeError as exc:

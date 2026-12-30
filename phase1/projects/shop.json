@@ -19,5 +19,10 @@
   "loaded_at_column": "_loaded_at",
   "source_relation": "source_control.daily_totals",
   "source_recorded_at_column": "recorded_at",
-  "source_count_column": "order_count"
+  "source_count_column": "order_count",
+  "remediation_policy": {
+    "allowed_join_columns": ["store_id"],
+    "row_diff_reason": "missing_key",
+    "singular_failure_reason": "missing_row_after_join"
+  }
 }
