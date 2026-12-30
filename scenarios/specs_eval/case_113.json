@@ -1,0 +1,111 @@
+{
+  "case_id": "case_113",
+  "split": "eval",
+  "family": "period_accumulation",
+  "seed": 75012,
+  "description": "Frozen synthetic variant r34 with profile 1.",
+  "metric": "daily_net_revenue",
+  "periods": {
+    "baseline": "2026-12-07",
+    "current": "2026-12-14"
+  },
+  "observed_at": "2026-12-15T07:00:00+02:00",
+  "store_count": 4,
+  "source_control": true,
+  "days": [
+    {
+      "date": "2026-12-07",
+      "segments": [
+        {
+          "store_ids": [
+            1
+          ],
+          "net_cents": 1015000
+        },
+        {
+          "store_ids": [
+            2
+          ],
+          "net_cents": 800000
+        },
+        {
+          "store_ids": [
+            3
+          ],
+          "net_cents": 700000
+        },
+        {
+          "store_ids": [
+            4
+          ],
+          "net_cents": 500000
+        }
+      ]
+    },
+    {
+      "date": "2026-12-14",
+      "segments": [
+        {
+          "store_ids": [
+            1
+          ],
+          "net_cents": 1100000
+        },
+        {
+          "store_ids": [
+            2
+          ],
+          "net_cents": 850000
+        },
+        {
+          "store_ids": [
+            3
+          ],
+          "net_cents": 900000
+        },
+        {
+          "store_ids": [
+            4
+          ],
+          "net_cents": 600000
+        }
+      ]
+    }
+  ],
+  "changes": [
+    {
+      "model": "fct_daily_revenue",
+      "after": "r34",
+      "deployed_at": "2026-12-14T15:10:00+02:00"
+    }
+  ],
+  "expected_alert": {
+    "baseline_cents": 3015000,
+    "observed_cents": 6465000
+  },
+  "solution": {
+    "diagnosis": "source_change+pipeline_change",
+    "causes": [
+      {
+        "claim_type": "source_change",
+        "stage": "source",
+        "amount_cents": 435000
+      },
+      {
+        "claim_type": "pipeline_change",
+        "stage": "fct_daily_revenue",
+        "amount_cents": 3015000
+      }
+    ],
+    "unexplained_cents": 0,
+    "expected_missing": [],
+    "acceptable_evidence": {
+      "source_change@source": [
+        "check_source_totals covering both periods"
+      ],
+      "pipeline_change@fct_daily_revenue": [
+        "compare_model_versions for fct_daily_revenue covering both periods"
+      ]
+    }
+  }
+}

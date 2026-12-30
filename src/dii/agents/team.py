@@ -29,6 +29,7 @@ from typing import Annotated, Any
 from typing_extensions import TypedDict
 
 from dii.agents.llm import FORMATS, Budget, BudgetExhausted, ToolResult
+from dii.agents.evidence_refs import EvidenceRefs, REFERENCE_VERSION
 from dii.agents.single import CONTRACT, SUBMIT_TOOL, _describe_error, _parse_claims
 from dii.checks import summarize
 from dii.claims import Claim, Report
@@ -172,6 +173,7 @@ class TeamRun:
     trace: list[dict] = field(default_factory=list)
     submitted_claims: list[dict] | None = None
     notes: str | None = None
+    reference_version: int = 1
     transcripts: dict = field(default_factory=lambda: {"orchestrator": [], "data": [], "pipeline": []})
 
     def summary(self, budget: Budget) -> dict:
@@ -195,6 +197,12 @@ class _Team:
         self.max_orchestrator_turns, self.max_worker_turns = max_orchestrator_turns, max_worker_turns
         self.toolbox = Toolbox(inv)
         self.run = TeamRun(case_id=inv.case["case_id"], mode=mode, llm=llms["orchestrator"].describe())
+        self.run.reference_version = getattr(llms["orchestrator"], "reference_version", REFERENCE_VERSION)
+        self.refs = (
+            {role: EvidenceRefs(prefix) for role, prefix in {"data": "D", "pipeline": "P", "orchestrator": ""}.items()}
+            if self.run.reference_version >= REFERENCE_VERSION else {}
+        )
+        self.invalid_reports = 0
         self.claims: list[Claim] = []
         self.seq = itertools.count(1)
         self.t0 = time.perf_counter()
@@ -213,8 +221,15 @@ class _Team:
 
     # -- workers --------------------------------------------------------------------------------------
 
-    def _evidence_view(self, ids: list[str]) -> list[dict]:
-        return [{"evidence_id": i, "summary": " ".join(summarize(self.inv.evidence[i]).split())} for i in ids]
+    def _evidence_view(self, worker: str, ids: list[str]) -> list[dict]:
+        view = []
+        for evidence_id in ids:
+            ref = evidence_id
+            if self.refs:
+                ref = self.refs[worker].by_id[evidence_id]
+                self.refs["orchestrator"].visible[ref] = evidence_id
+            view.append({"evidence_id": ref, "summary": " ".join(summarize(self.inv.evidence[evidence_id]).split())})
+        return view
 
     async def run_worker(self, worker: str, task: dict) -> dict:
         llm = self.llms[worker]
@@ -228,6 +243,10 @@ class _Team:
                    "finding": None, "evidence_ids": [], "unknown_evidence_ids": [], "open_question": None,
                    "tool_calls": [], "turns": 0}
         nudged = False
+        refs = self.refs.get(worker)
+        if refs is not None:
+            refs.visible.clear()
+        invalid_findings = 0
         while finding["turns"] < self.max_worker_turns:
             try:
                 self.budget.check()
@@ -254,14 +273,23 @@ class _Team:
                 chat.add_user("Call report_finding now with what you have observed.")
                 continue
             results, reported = [], False
+            finding_attempted = False
             for tc in turn.tool_calls:
                 if tc.input_error:
                     results.append(ToolResult(tc.id, f"Invalid arguments for {tc.name}: {tc.input_error}", True))
-                elif tc.name == REPORT_FINDING_TOOL["name"] and not reported:
+                elif tc.name == REPORT_FINDING_TOOL["name"] and not reported and not (refs and finding_attempted):
+                    finding_attempted = True
                     if not isinstance(tc.input.get("finding"), str) or not isinstance(tc.input.get("evidence_ids"), list):
                         results.append(ToolResult(tc.id, "finding (string) and evidence_ids (list) are required.", True))
                         continue
                     ids = [str(i) for i in tc.input["evidence_ids"]]
+                    if refs is not None:
+                        try:
+                            ids = refs.resolve(tc.input["evidence_ids"])
+                        except ValueError as exc:
+                            invalid_findings += 1
+                            results.append(ToolResult(tc.id, str(exc), True))
+                            continue
                     finding.update(
                         status="ok", finding=tc.input["finding"], open_question=tc.input.get("open_question") or None,
                         evidence_ids=[i for i in ids if i in self.inv.evidence],
@@ -277,12 +305,16 @@ class _Team:
                         continue
                     finding["tool_calls"].append({"tool": tc.name, "input": tc.input, "status": out["status"],
                                                   "evidence_ids": out["evidence_ids"]})
-                    results.append(ToolResult(tc.id, json.dumps(out, ensure_ascii=False, default=str),
+                    visible_out = refs.tool_output(out) if refs is not None else out
+                    results.append(ToolResult(tc.id, json.dumps(visible_out, ensure_ascii=False, default=str),
                                               out["status"] == "error"))
                 else:
                     results.append(ToolResult(tc.id, f"{tc.name} is not available to the {worker} worker.", True))
             record["tool_results"] = [r.to_json() for r in results]
             chat.add_tool_results(results)
+            if invalid_findings >= 2:
+                finding["status"] = "invalid_finding"
+                return finding
             if reported:
                 return finding
         finding["status"] = "max_turns"
@@ -319,13 +351,16 @@ class _Team:
 
     def _findings_message(self, state: TeamState, round_: int) -> str:
         view = []
-        for f in state.get("findings", []):
+        findings = state.get("findings", [])
+        if self.refs:
+            findings = sorted(findings, key=lambda finding: finding["finding_id"])
+        for f in findings:
             if f["round"] != round_:
                 continue
             view.append({
                 "finding_id": f["finding_id"], "worker": f["worker"], "question": f["question"],
                 "status": f["status"], "finding": f["finding"], "open_question": f["open_question"],
-                "evidence": self._evidence_view(f["evidence_ids"]),
+                "evidence": self._evidence_view(f["worker"], f["evidence_ids"]),
                 **({"unknown_evidence_ids": f["unknown_evidence_ids"]} if f["unknown_evidence_ids"] else {}),
                 **({"detail": f["detail"]} if f.get("detail") else {}),
             })
@@ -368,11 +403,15 @@ class _Team:
         if round_ == 0:
             self.orch.add_user("Investigate this alert.\n\n" + json.dumps(_alert_payload(self.inv.case), indent=2))
         elif self.mode == "dynamic":
-            self.orch.add_tool_results(self.deferred + [ToolResult(self.pending_assign, self._findings_message(state, round_))])
+            delivered = self.deferred + [ToolResult(self.pending_assign, self._findings_message(state, round_))]
+            if self.refs:
+                self.run.transcripts["orchestrator"][-1]["tool_results"] = [r.to_json() for r in delivered]
+            self.orch.add_tool_results(delivered)
             self.pending_assign, self.deferred = None, []
         else:
+            findings_message = self._findings_message(state, round_)
             self.orch.add_user("Alert:\n" + json.dumps(_alert_payload(self.inv.case), indent=2)
-                               + "\n\nFindings:\n" + self._findings_message(state, round_)
+                               + "\n\nFindings:\n" + findings_message
                                + "\n\nSubmit the report with submit_report.")
 
         def finish(stop: str, detail: str | None = None) -> dict:
@@ -394,6 +433,8 @@ class _Team:
             self.orch_turns += 1
             self.budget.usage.add(turn)
             record = {"round": round_, "response": raw, "tool_results": []}
+            if self.refs and self.mode == "fixed" and self.orch_turns == 1:
+                record["fixed_findings"] = json.loads(findings_message)
             self.run.transcripts["orchestrator"].append(record)
             if turn.stop in ("refusal", "max_tokens"):
                 return finish(turn.stop, turn.stop_detail)
@@ -408,13 +449,16 @@ class _Team:
 
             results: list[ToolResult] = []
             assign_call, next_tasks, submitted = None, None, False
+            submission_attempted = False
             for tc in turn.tool_calls:
                 if tc.input_error:
                     results.append(ToolResult(tc.id, f"Invalid arguments for {tc.name}: {tc.input_error}", True))
-                elif tc.name == SUBMIT_TOOL["name"] and not submitted:
+                elif tc.name == SUBMIT_TOOL["name"] and not submitted and not (self.refs and submission_attempted):
+                    submission_attempted = True
                     try:
-                        self.claims = _parse_claims(tc.input)
+                        self.claims = _parse_claims(tc.input, self.refs.get("orchestrator"), self.inv.case["alert"]["delta_cents"])
                     except ValueError as e:
+                        self.invalid_reports += 1
                         results.append(ToolResult(tc.id, f"Invalid report: {e}. Fix it and call submit_report again.",
                                                   True))
                         continue
@@ -430,6 +474,9 @@ class _Team:
                 else:
                     results.append(ToolResult(tc.id, f"{tc.name} is not available here (or already called this "
                                                      "turn).", True))
+            if self.refs and self.invalid_reports >= 2:
+                record["tool_results"] = [r.to_json() for r in results]
+                return finish("invalid_submission")
             if submitted:
                 if assign_call is not None:
                     results.append(ToolResult(assign_call.id, "Ignored: the report was submitted.", True))

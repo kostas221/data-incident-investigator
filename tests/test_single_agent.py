@@ -258,3 +258,28 @@ def test_deterministic_baseline_solves_every_case(built, case_id):
 
 def test_contract_says_where_ruled_out_causes_go():
     assert "ruled out" in system_prompt() and "notes" in system_prompt()
+
+
+def test_alias_still_requires_evidence_from_correct_period_and_limits_correction(built):
+    cases, _ = built
+    with Investigation(cases / "case_002") as inv:
+        responses = [
+            msg(call(1, "check_source_totals", periods=["2026-11-16", CUR])),
+            msg(call(2, "submit_report", claims=[{"claim_type": "source_change", "stage": "source",
+                                                "evidence_ids": ["E1", "E2"]}])),
+        ]
+        llm = ReplayLLM(responses, provider="anthropic", reference_version=2)
+        report, run = run_single_agent(inv, llm, Budget())
+        ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
+        assert run.stop == "submitted"
+        assert not ev.verdicts[0].accepted
+        assert ev.unexplained_cents == inv.case["alert"]["delta_cents"]
+
+        responses = [
+            msg(call(1, "submit_report", claims=[])),
+            msg(call(2, "submit_report", claims=[])),
+        ]
+        llm = ReplayLLM(responses, provider="anthropic", reference_version=2)
+        report, run = run_single_agent(inv, llm, Budget())
+        assert run.stop == "invalid_submission" and llm.i == 2 and not report.claims
+        assert "evidence gap" in run.transcript[0]["tool_results"][0]["content"]

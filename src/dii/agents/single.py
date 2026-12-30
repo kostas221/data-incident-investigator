@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from dii.agents.evidence_refs import EvidenceRefs, REFERENCE_VERSION
 from dii.agents.llm import FORMATS, Budget, BudgetExhausted, ToolResult
 from dii.claims import CLAIM_TYPES, Claim, Report
 from dii.evidence import STAGES, Investigation
@@ -124,6 +125,7 @@ class AgentRun:
     tool_calls: list[dict] = field(default_factory=list)
     submitted_claims: list[dict] | None = None
     notes: str | None = None
+    reference_version: int = 1
     transcript: list[dict] = field(default_factory=list)  # [{"response": raw, "tool_results": [{id, content, is_error}]}]
 
     def summary(self, budget: Budget) -> dict:
@@ -136,10 +138,14 @@ class AgentRun:
         }
 
 
-def _parse_claims(payload: dict) -> list[Claim]:
+def _parse_claims(payload: dict, refs: EvidenceRefs | None = None, delta_cents: int = 0) -> list[Claim]:
     claims = payload.get("claims")
     if not isinstance(claims, list):
         raise ValueError("`claims` must be a list")
+    if refs is not None and not claims and delta_cents and not (
+        isinstance(payload.get("notes"), str) and payload["notes"].strip()
+    ):
+        raise ValueError("An unexplained change requires a note identifying the evidence gap.")
     out = []
     for i, c in enumerate(claims):
         if not isinstance(c, dict):
@@ -152,7 +158,7 @@ def _parse_claims(payload: dict) -> list[Claim]:
             raise ValueError(f"claim {i}: do not include amounts; the code computes them")
         out.append(Claim(
             claim_type=c["claim_type"], stage=c["stage"], amount_cents=None,
-            evidence_ids=[str(e) for e in c["evidence_ids"]],
+            evidence_ids=refs.resolve(c["evidence_ids"]) if refs is not None else [str(e) for e in c["evidence_ids"]],
             missing_observation=c.get("missing_observation"),
             compatible_explanations=list(c.get("compatible_explanations") or []),
         ))
@@ -182,7 +188,10 @@ def run_single_agent(inv: Investigation, llm, budget: Budget, max_turns: int = 2
     toolbox = Toolbox(inv)
     chat = FORMATS[llm.provider](system_prompt(), [*TOOL_SPECS, SUBMIT_TOOL])
     chat.add_user(alert_message(inv.case))
-    run = AgentRun(case_id=inv.case["case_id"], llm=llm.describe())
+    reference_version = getattr(llm, "reference_version", REFERENCE_VERSION)
+    refs = EvidenceRefs("E") if reference_version >= REFERENCE_VERSION else None
+    run = AgentRun(case_id=inv.case["case_id"], llm=llm.describe(), reference_version=reference_version)
+    invalid_reports = 0
     claims: list[Claim] = []
     nudged = False
 
@@ -220,18 +229,21 @@ def run_single_agent(inv: Investigation, llm, budget: Budget, max_turns: int = 2
             continue
 
         results, submitted = [], False
+        submission_attempted = False
         for tc in turn.tool_calls:
             if tc.input_error:
                 results.append(ToolResult(tc.id, f"Invalid arguments for {tc.name}: {tc.input_error}", True))
                 run.tool_calls.append({"tool": tc.name, "input": None, "status": "invalid_arguments"})
                 continue
             if tc.name == SUBMIT_TOOL["name"]:
-                if submitted:
+                if submitted or (refs is not None and submission_attempted):
                     results.append(ToolResult(tc.id, "A report was already submitted.", True))
                     continue
+                submission_attempted = True
                 try:
-                    claims = _parse_claims(tc.input)
+                    claims = _parse_claims(tc.input, refs, inv.case["alert"]["delta_cents"])
                 except ValueError as e:
+                    invalid_reports += 1
                     results.append(ToolResult(tc.id, f"Invalid report: {e}. Fix it and call submit_report again.",
                                               True))
                     continue
@@ -246,9 +258,12 @@ def run_single_agent(inv: Investigation, llm, budget: Budget, max_turns: int = 2
                 continue
             run.tool_calls.append({"tool": tc.name, "input": tc.input, "status": out["status"],
                                    "evidence_ids": out["evidence_ids"]})
-            results.append(ToolResult(tc.id, _content(out), out["status"] == "error"))
+            results.append(ToolResult(tc.id, _content(refs.tool_output(out) if refs is not None else out), out["status"] == "error"))
         record["tool_results"] = [r.to_json() for r in results]
         chat.add_tool_results(results)
+        if refs is not None and invalid_reports >= 2:
+            run.stop = "invalid_submission"
+            break
         if submitted:
             run.stop = "submitted"
             break

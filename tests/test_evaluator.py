@@ -225,3 +225,48 @@ def test_rejects_a_ruled_out_cause_submitted_as_a_zero_claim(case_a):
     assert [v.accepted for v in ev.verdicts] == [True, False]
     assert "explains 0" in ev.verdicts[1].reasons[0]
     assert ev.status == "fully_explained"
+
+
+def test_grader_distinguishes_cause_from_evidence(case_a, built):
+    from dii.grading import grade, load_solution
+
+    inv, ids = case_a
+    solution = load_solution(built[1], "case_001")
+    invalid = Claim("pipeline_join_change", INT, None, ["unknown-evidence"])
+    scored = grade(judge(inv, invalid), solution)
+    assert scored["cause_set_correct"] and scored["diagnosis_correct"]
+    assert not scored["evidence_valid"] and not scored["evidence_complete"] and not scored["success"]
+
+    valid = Claim("pipeline_join_change", INT, None, ids["diff_int"] + ids["vc_int"])
+    scored = grade(judge(inv, valid, invalid), solution)
+    assert scored["success"] and scored["evidence_complete"] and not scored["evidence_valid"]
+    assert scored["rejected_claims"] == 1
+
+    empty = grade(judge(inv), solution)
+    assert empty["empty_submission"] and empty["evidence_valid"] is None
+    assert empty["abstention_correct"] is None and empty["false_abstention"] is False
+    assert empty["attribution_error_cents"] == abs(LOSS)
+
+
+def test_grader_detects_attribution_errors_that_cancel():
+    from dii.grading import attribution_error
+
+    expected = {("source_change", "source", -700_000), ("pipeline_join_change", INT, -1_100_000)}
+    actual = {("source_change", "source", -1_000_000), ("pipeline_join_change", INT, -800_000)}
+    assert sum(cents for _, _, cents in expected) == sum(cents for _, _, cents in actual)
+    assert attribution_error(actual, expected) == 600_000
+
+
+def test_grader_recognizes_proven_missing_source(built):
+    from dii.baseline import investigate
+    from dii.grading import grade, load_solution
+
+    cases, solutions = built
+    with Investigation(cases / "case_003") as inv:
+        report = investigate(inv)
+        ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
+    solution = load_solution(solutions, "case_003")
+    scored = grade(ev, solution)
+    assert scored["success"] and scored["abstention_correct"] and scored["evidence_complete"]
+    assert scored["false_abstention"] is None
+    assert not grade(judge(inv), solution)["abstention_correct"]

@@ -22,6 +22,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from dii.replay import reference_version
+from dii.baseline import BaselineRun
 from dii.agents.llm import DEFAULT_MODELS, PRICES, Budget, LiveAnthropicLLM, LiveOpenAILLM, ReplayLLM, Usage
 from dii.agents.single import SUBMIT_TOOL, run_single_agent, system_prompt
 from dii.agents.team import ROLES, run_team
@@ -110,7 +112,10 @@ def build_live_llm(args, prices: dict | None):
 
 def save_run(out: Path, inv: Investigation, run, budget: Budget, report, ev, graded: dict | None) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    if hasattr(run, "transcripts"):  # team run
+    if isinstance(run, BaselineRun):
+        transcript = {"case_id": inv.case["case_id"], "architecture": "baseline", "calls": [],
+                      "tool_calls": run.tool_calls}
+    elif hasattr(run, "transcripts"):  # team run
         transcript = {
             "case_id": inv.case["case_id"], "architecture": f"team_{run.mode}", "llm": run.llm,
             "prices_per_mtok": budget.usage.prices, "roles": run.transcripts,
@@ -123,6 +128,7 @@ def save_run(out: Path, inv: Investigation, run, budget: Budget, report, ev, gra
             "prices_per_mtok": budget.usage.prices,
             "system": system_prompt(), "tools": [*TOOL_SPECS, SUBMIT_TOOL], "calls": run.transcript,
         }
+    transcript.update(schema_version=2, reference_version=run.reference_version)
     files = {
         "transcript.json": transcript,
         "run.json": run.summary(budget),
@@ -173,10 +179,11 @@ def main(argv: list[str] | None = None) -> None:
         if recorded_arch != args.arch:
             raise SystemExit(f"This transcript is from --arch {recorded_arch}; replay it with that architecture.")
         if args.arch == "single":
-            llm = ReplayLLM([c["response"] for c in recorded["calls"]], provider=provider)
+            llm = ReplayLLM([c["response"] for c in recorded["calls"]], provider=provider,
+                            reference_version=reference_version(recorded))
         else:
             llm = {role: ReplayLLM([c["response"] for c in recorded["roles"][role]], provider=provider,
-                                   label=f"replay-{role}") for role in ROLES}
+                                   label=f"replay-{role}", reference_version=reference_version(recorded)) for role in ROLES}
         prices = prices or recorded.get("prices_per_mtok")
 
     budget = Budget(max_total_tokens=args.max_total_tokens, max_cost_usd=args.max_cost_usd,

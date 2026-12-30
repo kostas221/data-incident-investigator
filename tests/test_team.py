@@ -296,3 +296,27 @@ def test_cli_replays_a_team_run_offline(built_team, tmp_path, monkeypatch, capsy
     assert "grade: success=True" in printed
     with pytest.raises(SystemExit, match="--arch team"):
         cli.main([str(cases / "case_004"), "--arch", "single", "--replay", str(out / "transcript.json")])
+
+
+@pytest.mark.parametrize("delay", [False, True])
+def test_orchestrator_only_resolves_published_worker_aliases(built, delay):
+    cases, solutions = built
+    invalid = {"claim_type": "source_change", "stage": "source", "evidence_ids": ["P1"]}
+    valid = {"claim_type": "source_change", "stage": "source", "evidence_ids": ["D1", "D2"]}
+    scripts = {
+        "orchestrator": [msg(call("submit_report", claims=[invalid])),
+                         msg(call("submit_report", claims=[valid]))],
+        "data": [msg(call("check_source_totals"), delay=0.05 if delay else None),
+                 msg(call("report_finding", finding="source fell", evidence_ids=["D1", "D2"]))],
+        "pipeline": [msg(call("get_lineage_and_runs", model=INT), delay=None if delay else 0.05),
+                     msg(call("report_finding", finding="No evidence cited", evidence_ids=[]))],
+    }
+    llms = {role: ReplayLLM(responses, provider="anthropic", reference_version=2)
+            for role, responses in scripts.items()}
+    with Investigation(cases / "case_002") as inv:
+        report, run = run_team(inv, llms, Budget(), mode="fixed")
+        ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
+        assert grade(ev, load_solution(solutions, "case_002"))["success"]
+    assert run.transcripts["orchestrator"][0]["tool_results"][0]["is_error"]
+    assert '"P1"' in run.transcripts["pipeline"][0]["tool_results"][0]["content"]
+    assert report.claims[0].evidence_ids == ev_ids(cases / "case_002")["st"]

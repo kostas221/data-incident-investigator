@@ -418,9 +418,11 @@ class ReplayLLM:
 
     api_errors: tuple = ()
 
-    def __init__(self, responses: list[dict], provider: str = "openai", label: str = "replay"):
+    def __init__(self, responses: list[dict], provider: str = "openai", label: str = "replay", *,
+                 reference_version: int = 1):
         if provider not in FORMATS:
             raise ValueError(f"unknown provider {provider}")
+        self.reference_version = reference_version
         self.responses, self.provider, self.label, self.i = list(responses), provider, label, 0
 
     def describe(self) -> dict:

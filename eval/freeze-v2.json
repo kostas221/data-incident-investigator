@@ -1,0 +1,37 @@
+{
+  "frozen_at": "2026-12-27T18:51:58.623844+00:00",
+  "prompts": {
+    "single": "ee26dd5cfb5cd8a9aea96568b902c7dbfb89cb44662a254e857ea288bcf54d75",
+    "orchestrator_dynamic": "088dcc05133e0641ad3b5119d1cf7033e63ca2455578d4c8aaa6fc744b34140d",
+    "orchestrator_fixed": "d7a0e6855673618480184b7c7cb9ad8c3c69b69ccfe38bc091bbce0792278263",
+    "worker_data": "5c7875444091b109e01802f7f80479238c47244aaadea797a575e107df26e245",
+    "worker_pipeline": "69e0010fa049158f98a4040c0372d47c5237b21aab8c0fc9002f0d628e164094"
+  },
+  "tools": "a0280bc20d04c1eb439529903f208c282a179aa2939a139193124b372f7e59a2",
+  "files": {
+    "src/dii/claims.py": "aa3f8422e877cecb562f2ef8d6edcbaf15bf69d8b204bb2d7123c62b0a5c7941",
+    "src/dii/evidence.py": "22c8b527678d2182f96efed8c4f4dbe7daa3a05088b9f822eeff05f1435b4f84",
+    "src/dii/tools.py": "30eceebe4c70b28f4ddbf5ab783fa7a0edf911e23c1d09ebc2272d8536165d39",
+    "src/dii/grading.py": "28765792b19bdc61f3218af18fe061e1bcc4ffd9d07f27c2495e9b03b7fdcfc6",
+    "src/dii/snapshot.py": "2e8786b142dd20bdac19969b6e3db53b072c2576a6d00d1fa72889195fabd4c7",
+    "src/dii/agents/llm.py": "f1a6bc3f9a6d575c9ec918cc265f780ef0eafa189015619be9d829db625ac157",
+    "src/dii/agents/single.py": "dabd6c26582f43d7a3e24c3ef6b593d2a1ae42d82fce5fac74e609a4774070a3",
+    "src/dii/agents/team.py": "f295aa1e66a2443c68cec9665eb378693df5c0f36a83ca0fd3e940a19ef6f927",
+    "docs/metric_definition.md": "4e3f33f83eac4a4a8285b023a1831fa9f0d10290d5db01cbe28e5f184d1fb16a",
+    "src/dii/eval.py": "b6bf3dda35fb87a0c37adcae25570116395829026b9d373de29a828195ac4208",
+    "src/dii/baseline.py": "b1ec295ffca3a748f68f69dc17172b2711174dec17779048bd41e8d53e3672da",
+    "src/dii/builder.py": "f26f23f8d1a3ddf84365fc8f28dd90d20277eeae5a8fa5347d615212cd4b9ec8",
+    "src/dii/agents/cli.py": "07dc0074e696f77d14dc6c2b173bd81297124ea3215bf39e7a41832ce82c74f5",
+    "pyproject.toml": "67488ebff893a234249cde2011e38fd464d9eae4b3825a6e5dc93fabb1cf0c6b",
+    "uv.lock": "53dc09e2677baabeffaa4af43aa3c3d298620ce09184d59b4f35d18ceaa5186f",
+    "src/dii/replay.py": "a833c08bb742b4f53d55fc2621ba06f6c2a4b2955c74c31531e9b2c0f905320e",
+    "src/dii/agents/evidence_refs.py": "4d490e6eae3dd52568dc2dff63f0e10f0b09de09c5a28fdda99981bdcf41bd66",
+    "dbt_project/dbt_project.yml": "0d8d101baa90f3291691e576bbde6f2a57aca7e0072fa5db83247c33255d1755",
+    "dbt_project/profiles.yml": "5dcf0e552ed0776599da9402f80937320e16adf7f8432a2effe98cf5fd95afee",
+    "dbt_project/models/fct_daily_revenue.sql": "c0310e8b65cb940e05e5ee375f19ffbcfe85f0dcefc62e0e7ccdf46906ea55f3",
+    "dbt_project/models/int_orders_with_store.sql": "0be0b525367d263a0b338181bda677b567c119a9776b07477ca34b1856d901cb",
+    "dbt_project/models/sources.yml": "bda9db8cf6387125e1a931bb0eb4ae3e48b38255e59a1ce0b7985993c3c38394",
+    "dbt_project/models/stg_orders.sql": "6d9d0fcc405915d5307fd6dc8d36097da635fa62fd8356e899253e94b586a568",
+    "dbt_project/models/stg_stores.sql": "6d65c8abeb9ee0504de0fdb33089887e9c6fa82de4dbcc0e85fd1f4c5f90714d"
+  }
+}

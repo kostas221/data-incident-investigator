@@ -92,3 +92,69 @@ def test_business_day_uses_athens_time(built):
             "select count(*) from main.stg_orders where business_date <> cast(ordered_at at time zone 'UTC' as date)"
         ).fetchone()[0]
     assert bad == 0 and shifted > 0
+
+
+def test_all_dev_solutions_reconcile_against_independent_sql(built_dev):
+    """Check fixtures against raw accounting, independently of Toolbox and claims rules."""
+    cases, solutions = built_dev
+    for case_dir in sorted(cases.iterdir()):
+        solution = load(solutions / f"{case_dir.name}.json")
+        case = load(case_dir / "case.json")
+        alert = case["alert"]
+        periods = [alert["baseline_period"], alert["current_period"]]
+        with open_readonly(case_dir / case["snapshot"]) as con:
+            loaded, dashboard = [], []
+            for period in periods:
+                loaded.append(con.execute(
+                    "select coalesce(sum(gross_cents - refund_cents), 0) from raw.orders "
+                    "where status = 'completed' and cast(timezone('Europe/Athens', ordered_at) as date) = ?",
+                    [period],
+                ).fetchone()[0])
+                dashboard.append(con.execute(
+                    "select coalesce(sum(net_revenue_cents), 0) from main.fct_daily_revenue where business_date = ?",
+                    [period],
+                ).fetchone()[0])
+            source = dict(con.execute(
+                "select cast(business_date as varchar), net_revenue_cents from source_control.daily_totals"
+            ).fetchall()) if case["source_control_available"] else {}
+        causes = {c["claim_type"]: c["amount_cents"] for c in solution["causes"]}
+        assert dashboard == [alert["baseline_cents"], alert["observed_cents"]], case_dir.name
+        assert dashboard[1] - dashboard[0] == sum(causes.values()) + solution["unexplained_cents"]
+        loaded_delta = loaded[1] - loaded[0]
+        dashboard_delta = dashboard[1] - dashboard[0]
+        join_effect = sum(causes.get(k, 0) for k in ("pipeline_join_change", "join_duplication"))
+        assert dashboard_delta - loaded_delta == join_effect, case_dir.name
+        if source:
+            source_delta = source[periods[1]] - source[periods[0]]
+            assert source_delta == causes.get("source_change", 0), case_dir.name
+            assert loaded_delta - source_delta == causes.get("load_loss", 0), case_dir.name
+        else:
+            assert loaded_delta == solution["unexplained_cents"], case_dir.name
+        _, _, evidence_check = run(case_dir)
+        assert {(v.claim.claim_type, v.claim.stage, v.claim.amount_cents) for v in evidence_check.accepted
+                if v.claim.claim_type != "insufficient_evidence"} == {
+                    (c["claim_type"], c["stage"], c["amount_cents"]) for c in solution["causes"]
+                }, case_dir.name
+
+
+def test_baseline_keeps_source_unexplained_when_both_periods_have_load_gaps(tmp_path):
+    import json
+
+    from dii.builder import SPECS, build_case
+
+    spec = load(SPECS / "case_006.json")
+    spec["case_id"] = "two_load_gaps"
+    earlier, later = [day["segments"] for day in spec["days"]]
+    earlier[0]["net_cents"] = 9_900_000
+    earlier.append({**earlier[0], "net_cents": 100_000, "loaded_late_hours": 6})
+    later[1]["net_cents"] = 600_000
+    spec["expected_alert"]["baseline_cents"] = 9_900_000
+    path = tmp_path / "two_load_gaps.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    case = build_case(path, cases_dir=tmp_path / "cases", solutions_dir=tmp_path / "solutions")
+
+    report, evidence, ev = run(case)
+    totals = by_kind(evidence, "source_totals")
+    assert [totals[period]["gap_cents"] for period in spec["periods"].values()] == [100_000, 600_000]
+    assert [(c.claim_type, c.amount_cents) for c in report.claims] == [("load_loss", -500_000)]
+    assert len(ev.accepted) == 1 and ev.unexplained_cents == -200_000
