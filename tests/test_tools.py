@@ -70,7 +70,10 @@ def test_lineage_and_runs_come_from_the_dbt_artifacts(tools_a):
     obs = tools_a.get_lineage_and_runs(INT)["observation"]
     assert obs["parents"] == ["model.dii.stg_orders", "model.dii.stg_stores"]
     assert "source.dii.shop.orders" in obs["upstream"]
-    assert obs["children"] == ["model.dii.fct_daily_revenue"]
+    assert obs["children"] == [
+        "model.dii.fct_daily_revenue",
+        "test.dii.assert_store_join_preserves_orders",
+    ]
     assert obs["run"]["status"] == "success"
     assert obs["run"]["invocation_id"] == tools_a.inv.run_id
     assert obs["row_count_in_snapshot"] > 0

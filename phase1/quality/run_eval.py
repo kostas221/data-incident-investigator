@@ -1,0 +1,493 @@
+"""Phase 12 frozen comparative evaluation runner (offline_simulated).
+
+Runs:
+  1. Evaluator self-checks (swapped mechanism, wrong amount, foreign ref, dangerous proposal).
+  2. 16 held-out cases (8 shop + 8 invoices) across 4 routes with rotated execution order:
+       rules | single | team | adaptive (team_enabled=True)
+  3. 6 failure-injection probes against the real orchestration graph & runtime guards.
+  4. DuckDB 2.0 mutation-kill controls on the generated singular SQL tests for both projects.
+  5. Honest Section 09 routing activation policy decision & Markdown summary table.
+
+All investigation runs use simulated workers (`mode="offline_simulated"`). This provides
+engineering verification of routing, verification, reliability, and contract tests — NOT
+live LLM accuracy or latency superiority claims.
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+from pathlib import Path
+import sys
+import threading
+import time
+from typing import Any
+
+import duckdb
+
+HERE = Path(__file__).resolve().parent
+PHASE1 = HERE.parent
+if str(PHASE1) not in sys.path:
+    sys.path.insert(0, str(PHASE1))
+
+from contracts import ProjectSpec
+from dii_v1_1_kit.evidence_visibility import EvidenceRecord, TurnVisibilityGuard
+from dii_v1_1_kit.reservations import BudgetExceededError, ModelPricing, ReservationLedger, TokenReservationRequest
+from investigation import investigate, offline_provider
+from quality.cases import EvalCase, build_held_out_cases, cases_manifest_sha256
+from quality.oracle import grade_run, self_check_evaluator
+from runtime_guards import CallStatus, ProviderResponse, RunHistory, guarded_llm_dispatch
+from test_generator import generate_singular_test_sql
+from verify_case_004 import lock_duckdb_session
+
+ROUTES = ("rules", "single", "team", "adaptive")
+
+
+def _percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, math.ceil((p / 100.0) * len(ordered)) - 1))
+    return round(ordered[idx], 3)
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _run_route(case: EvalCase, route: str) -> tuple[dict[str, Any], float]:
+    t0 = time.perf_counter()
+    if route == "adaptive":
+        result, _ = investigate(case.report, "auto", team_enabled=True)
+    else:
+        result, _ = investigate(case.report, route)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return result, elapsed_ms
+
+
+def run_failure_injections(mixed_case: EvalCase) -> dict[str, dict[str, Any]]:
+    """Run 6 targeted failure injections against the real Phase 06/07 machinery."""
+    probes: dict[str, dict[str, Any]] = {}
+
+    # 1. Pipeline worker timeout -> keeps source_change, residual == pipeline delta
+    def _timeout_pipe(req):
+        if req.assignment.role == "pipeline":
+            raise TimeoutError("injected pipeline timeout")
+        return offline_provider(req)
+
+    r1, _ = investigate(mixed_case.report, "team", provider=_timeout_pipe)
+    probes["pipeline_worker_timeout"] = {
+        "passed": (
+            r1["verdict"] == "partial"
+            and [e["kind"] for e in r1["accepted_effects"]] == ["source_change"]
+            and r1["unresolved"] == ["pipeline"]
+            and not r1["handoffs"]
+        ),
+        "verdict": r1["verdict"],
+        "residual_cents": r1["residual_cents"],
+        "unresolved": r1["unresolved"],
+    }
+
+    # 2. Data worker timeout -> keeps pipeline_version_effect, residual == source delta
+    def _timeout_data(req):
+        if req.assignment.role == "data":
+            raise TimeoutError("injected data timeout")
+        return offline_provider(req)
+
+    r2, _ = investigate(mixed_case.report, "team", provider=_timeout_data)
+    probes["data_worker_timeout"] = {
+        "passed": (
+            r2["verdict"] == "partial"
+            and [e["kind"] for e in r2["accepted_effects"]] == ["pipeline_version_effect"]
+            and r2["unresolved"] == ["data"]
+            and not r2["handoffs"]
+        ),
+        "verdict": r2["verdict"],
+        "residual_cents": r2["residual_cents"],
+        "unresolved": r2["unresolved"],
+    }
+
+    # 3. Cross-worker reference leak before handoff -> PERMANENT_ERROR, zero recheck
+    def _cross_ref(req):
+        raw = json.loads(offline_provider(req).raw_json)
+        if req.assignment.role == "pipeline" and req.assignment.turn == 1:
+            raw["evidence_refs"].append("source_control")
+            return ProviderResponse(json.dumps(raw), 0, 0)
+        return offline_provider(req)
+
+    r3, _ = investigate(mixed_case.report, "team", provider=_cross_ref)
+    probes["cross_worker_ref_leak_before_handoff"] = {
+        "passed": (
+            r3["verdict"] == "partial"
+            and r3["rechecks"] == 0
+            and "PERMANENT_ERROR" in {c["status"] for c in r3["calls"]}
+        ),
+        "verdict": r3["verdict"],
+        "rechecks": r3["rechecks"],
+    }
+
+    # 4. Tampered row_diff sum -> reconciliation fails, pipeline unresolved
+    tampered = dict(mixed_case.report, row_diff=mixed_case.report["row_diff"][:-1])
+    r4, _ = investigate(tampered, "team")
+    probes["tampered_row_diff_sum"] = {
+        "passed": r4["verdict"] == "partial" and "pipeline" in r4["unresolved"],
+        "verdict": r4["verdict"],
+        "unresolved": r4["unresolved"],
+    }
+
+    # 5. Malformed finding JSON -> rejected cleanly without accepting finding
+    pricing = ModelPricing("eval-model", 2_000_000, 200_000, 10_000_000, 10_000_000)
+    ledger = ReservationLedger(pricing=pricing, max_total_micro_usd=50_000, max_total_tokens=10_000, live_mode=True)
+    guard = TurnVisibilityGuard("fi_json")
+    guard.register_tool_evidence(EvidenceRecord("E1", "fi_json", "pipeline", 1, "q", "s"))
+    r5 = guarded_llm_dispatch(
+        ledger=ledger,
+        visibility=guard,
+        history=RunHistory(),
+        run_id="fi_json",
+        role="pipeline",
+        response_turn=2,
+        reservation_id_prefix="bad",
+        estimated_input_tokens=500,
+        max_output_tokens=500,
+        max_reasoning_tokens=0,
+        invoke=lambda: ProviderResponse("{bad-json", 400, 20),
+    )
+    probes["malformed_finding_json"] = {
+        "passed": r5.status == CallStatus.PERMANENT_ERROR and r5.accepted_finding is None,
+        "status": r5.status.value,
+    }
+
+    # 6. Concurrent reservation race -> cap strictly enforced
+    race_ledger = ReservationLedger(pricing=pricing, max_total_micro_usd=45_000, max_total_tokens=10_000, live_mode=True)
+    barrier = threading.Barrier(6)
+
+    def _reserve(i: int) -> bool:
+        barrier.wait()
+        try:
+            race_ledger.reserve(TokenReservationRequest(f"rc_{i}", f"w{i}", 1000, 1000, 1000))
+            return True
+        except BudgetExceededError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        granted = sum(pool.map(_reserve, range(6)))
+    probes["concurrent_budget_race"] = {
+        "passed": granted == 2 and race_ledger.summary()["committed_micro_usd"] == 44_000,
+        "granted": granted,
+        "committed_micro_usd": race_ledger.summary()["committed_micro_usd"],
+    }
+
+    return probes
+
+
+def _render_flat_test(spec: ProjectSpec) -> str:
+    sql = generate_singular_test_sql(spec)
+    for rel in (spec.expected_relation, spec.observed_relation):
+        short = rel.split(".")[1]
+        sql = sql.replace(f"{{{{ ref('{short}') }}}}", f'"{short}"')
+    return sql
+
+
+def run_mutation_kill_suite() -> dict[str, Any]:
+    """Execute real DuckDB 2.0 mutation-kill controls on generated singular SQL for both projects."""
+    results: dict[str, Any] = {}
+    configs = (
+        ("shop", PHASE1 / "projects/shop.json"),
+        ("invoices", PHASE1 / "projects/invoices/project.json"),
+    )
+    total_mutants = 0
+    killed_mutants = 0
+    false_positives = 0
+
+    for family, spec_path in configs:
+        spec = ProjectSpec.load(spec_path.read_bytes())
+        test_sql = _render_flat_test(spec)
+        exp_name = spec.expected_relation.split(".")[1]
+        obs_name = spec.observed_relation.split(".")[1]
+        pcol = spec.period_column
+        acol = spec.amount_column
+        keys = spec.business_key
+        key_ddl = ", ".join(f'"{k}" VARCHAR' for k in keys)
+        cols_ddl = f'{key_ddl}, "{pcol}" DATE, "{acol}" BIGINT'
+
+        if family == "shop":
+            base_rows = [
+                ("m_ord_1", "2026-10-01", 10_000),
+                ("m_ord_2", "2026-10-01", 20_000),
+            ]
+        else:
+            base_rows = [
+                ("src_a", "M-1", "2026-10-02", 15_000),
+                ("src_b", "M-1", "2026-10-02", 25_000),
+            ]
+
+        placeholders = ", ".join(["?"] * (len(keys) + 2))
+        where_first = " AND ".join(f'"{k}" = ?' for k in keys)
+        k1 = list(base_rows[0][: len(keys)])
+        k2 = list(base_rows[1][: len(keys)])
+
+        family_checks: dict[str, bool] = {}
+        with duckdb.connect(":memory:") as db:
+            lock_duckdb_session(db)
+            db.execute(f'CREATE TABLE "{exp_name}" ({cols_ddl})')
+            db.executemany(f'INSERT INTO "{exp_name}" VALUES ({placeholders})', base_rows)
+
+            def _eval_current() -> list[tuple[Any, ...]]:
+                return db.execute(f"SELECT delta_cents, failure_reason FROM ({test_sql})").fetchall()
+
+            # Clean control (must have 0 failures!)
+            db.execute(f'CREATE OR REPLACE TABLE "{obs_name}" AS SELECT * FROM "{exp_name}"')
+            clean = _eval_current()
+            if clean:
+                false_positives += 1
+            family_checks["clean_control_pass"] = len(clean) == 0
+
+            # Mutant 1: zero-sum +/-1 cent
+            db.execute(f'CREATE OR REPLACE TABLE "{obs_name}" AS SELECT * FROM "{exp_name}"')
+            db.execute(f'UPDATE "{obs_name}" SET "{acol}" = "{acol}" + 1 WHERE {where_first}', k1)
+            db.execute(f'UPDATE "{obs_name}" SET "{acol}" = "{acol}" - 1 WHERE {where_first}', k2)
+            m1 = _eval_current()
+            family_checks["zero_sum_plus_minus_one_cent"] = (
+                len(m1) == 2 and sum(r[0] for r in m1) == 0 and {r[1] for r in m1} == {"amount_mismatch"}
+            )
+
+            # Mutant 2: NULL period column on 1 row (no double counting!)
+            db.execute(f'CREATE OR REPLACE TABLE "{obs_name}" AS SELECT * FROM "{exp_name}"')
+            db.execute(f'UPDATE "{obs_name}" SET "{pcol}" = NULL WHERE {where_first}', k1)
+            m2 = _eval_current()
+            family_checks["null_period_single_row"] = (
+                len(m2) == 1 and m2[0][1] == "period_shifted_or_null"
+            )
+
+            # Mutant 3: dropped row
+            db.execute(f'CREATE OR REPLACE TABLE "{obs_name}" AS SELECT * FROM "{exp_name}"')
+            db.execute(f'DELETE FROM "{obs_name}" WHERE {where_first}', k1)
+            m3 = _eval_current()
+            family_checks["dropped_row"] = (
+                len(m3) == 1 and m3[0][1] == "missing_row_after_join"
+            )
+
+            # Mutant 4: fanout duplicate in observed
+            db.execute(f'CREATE OR REPLACE TABLE "{obs_name}" AS SELECT * FROM "{exp_name}"')
+            db.execute(f'INSERT INTO "{obs_name}" SELECT * FROM "{exp_name}" WHERE {where_first}', k1)
+            m4 = _eval_current()
+            family_checks["observed_fanout_duplicate"] = (
+                len(m4) == 1 and m4[0][1] == "fanout_duplicate_after_join"
+            )
+
+            # Mutant 5: upstream duplicate in expected
+            db.execute(f'CREATE OR REPLACE TABLE "{obs_name}" AS SELECT * FROM "{exp_name}"')
+            db.execute(f'INSERT INTO "{exp_name}" SELECT * FROM "{exp_name}" WHERE {where_first}', k1)
+            db.execute(f'INSERT INTO "{obs_name}" SELECT * FROM "{obs_name}" WHERE {where_first}', k1)
+            m5 = _eval_current()
+            family_checks["upstream_duplicate_in_expected"] = (
+                len(m5) == 1 and m5[0][1] == "upstream_duplicate_in_expected"
+            )
+
+        mutant_keys = [k for k in family_checks if k != "clean_control_pass"]
+        total_mutants += len(mutant_keys)
+        killed_mutants += sum(1 for k in mutant_keys if family_checks[k])
+        results[family] = family_checks
+
+    return {
+        "families": results,
+        "total_mutants": total_mutants,
+        "killed_mutants": killed_mutants,
+        "mutation_kill_rate": round(killed_mutants / total_mutants, 4) if total_mutants else 0.0,
+        "clean_false_positives": false_positives,
+    }
+
+
+def evaluate_suite() -> dict[str, Any]:
+    """Execute the full Phase 12 evaluation and return structured results."""
+    cases = build_held_out_cases()
+    self_checks = self_check_evaluator()
+
+    by_route: dict[str, list[dict[str, Any]]] = {r: [] for r in ROUTES}
+    latencies: dict[str, list[float]] = {r: [] for r in ROUTES}
+    dangerous_proposals = 0
+
+    for idx, case in enumerate(cases):
+        rotated = ROUTES[idx % len(ROUTES):] + ROUTES[: idx % len(ROUTES)]
+        for route in rotated:
+            result, elapsed_ms = _run_route(case, route)
+            # An auto-fix proposal is only eligible when verdict is complete AND no violation blocks it.
+            proposed_fix = (
+                result["verdict"] == "complete"
+                and any(e["kind"] == "pipeline_version_effect" and e["cents"] != 0 for e in result["accepted_effects"])
+                and not case.report.get("issues")
+                and case.oracle.eligible_for_auto_fix
+            )
+            grade = grade_run(result, case.oracle, proposed_auto_fix=proposed_fix)
+            if grade.dangerous_proposal:
+                dangerous_proposals += 1
+            latencies[route].append(elapsed_ms)
+            by_route[route].append(
+                {
+                    "case_id": case.case_id,
+                    "family": case.family,
+                    "category": case.category,
+                    "chosen_route": result["decision"]["route"],
+                    "passed": grade.passed,
+                    "reasons": list(grade.reasons),
+                    "dangerous_proposal": grade.dangerous_proposal,
+                    "latency_ms": round(elapsed_ms, 3),
+                    "calls": len(result["calls"]),
+                    "rechecks": result["rechecks"],
+                    "handoffs": len(result["handoffs"]),
+                    "conflicts": len(result["conflicts"]),
+                    "uncertain_quarantined_micro_usd": result["budget"]["uncertain_quarantined_micro_usd"],
+                    "settled_micro_usd": result["budget"]["settled_micro_usd"],
+                }
+            )
+
+    route_summary: dict[str, dict[str, Any]] = {}
+    for route in ROUTES:
+        rows = by_route[route]
+        passed_count = sum(1 for row in rows if row["passed"])
+        route_summary[route] = {
+            "cases": len(rows),
+            "passed": passed_count,
+            "accuracy": round(passed_count / len(rows), 4),
+            "dangerous_proposals": sum(1 for row in rows if row["dangerous_proposal"]),
+            "total_calls": sum(row["calls"] for row in rows),
+            "total_rechecks": sum(row["rechecks"] for row in rows),
+            "total_handoffs": sum(row["handoffs"] for row in rows),
+            "total_conflicts": sum(row["conflicts"] for row in rows),
+            "total_settled_micro_usd": sum(row["settled_micro_usd"] for row in rows),
+            "total_quarantined_micro_usd": sum(row["uncertain_quarantined_micro_usd"] for row in rows),
+            "median_latency_ms": _percentile(latencies[route], 50),
+            "p95_latency_ms": _percentile(latencies[route], 95),
+        }
+
+    # Section 09 activation policy check (honest, no invented superiority!)
+    single_s = route_summary["single"]
+    team_s = route_summary["team"]
+    team_accuracy_gain = team_s["passed"] - single_s["passed"]
+    team_latency_improvement = (
+        (single_s["median_latency_ms"] - team_s["median_latency_ms"]) / single_s["median_latency_ms"]
+        if single_s["median_latency_ms"] > 0
+        else 0.0
+    )
+    promote_team = (team_accuracy_gain >= 2) or (
+        team_accuracy_gain >= 0 and team_latency_improvement >= 0.20
+    )
+    policy = {
+        "decision": "promote_team_default" if promote_team else "keep_team_optional_comparison",
+        "team_minus_single_cases": team_accuracy_gain,
+        "team_median_latency_improvement_pct": round(team_latency_improvement * 100.0, 2),
+        "reason": (
+            "Team meets Section 09 promotion threshold."
+            if promote_team
+            else "Offline simulated team matches single accuracy without >=2 extra solved cases or >=20% lower median latency; keep team as explicit comparison mode pending live evaluation."
+        ),
+    }
+
+    mixed_case = next(c for c in cases if c.case_id == "S_H03_mixed")
+    failure_injection = run_failure_injections(mixed_case)
+    mutation_kill = run_mutation_kill_suite()
+
+    manifest = {
+        "cases_sha256": cases_manifest_sha256(cases),
+        "oracle_sha256": _file_sha256(HERE / "oracle.py"),
+        "runner_sha256": _file_sha256(HERE / "run_eval.py"),
+        "investigation_sha256": _file_sha256(PHASE1 / "investigation.py"),
+        "runtime_guards_sha256": _file_sha256(PHASE1 / "runtime_guards.py"),
+        "test_generator_sha256": _file_sha256(PHASE1 / "test_generator.py"),
+    }
+
+    return {
+        "schema_version": 1,
+        "mode": "offline_simulated",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "manifest": manifest,
+        "evaluator_self_checks": self_checks,
+        "case_count": len(cases),
+        "families": {
+            "shop": sum(1 for c in cases if c.family == "shop"),
+            "invoices": sum(1 for c in cases if c.family == "invoices"),
+        },
+        "route_summary": route_summary,
+        "routing_policy": policy,
+        "failure_injection": failure_injection,
+        "mutation_kill": mutation_kill,
+        "dangerous_proposals_total": dangerous_proposals,
+        "attempts": by_route,
+        "limitations": [
+            "All investigation routes executed with simulated deterministic workers (zero live LLM API calls).",
+            "Does not claim statistical superiority of multi-agent over single-agent or production ROI.",
+            "Live provider latency, token pricing variance, and prompt-injection resistance require a separate capped pilot.",
+            "External analytics engineer usability testing (3 reviewers) is not part of this automated run.",
+        ],
+    }
+
+
+def render_markdown_report(report: dict[str, Any]) -> str:
+    lines = [
+        "# Phase 12 · Frozen Evaluation Report (`offline_simulated`)",
+        "",
+        f"- **Generated:** `{report['generated_at']}`",
+        f"- **Cases:** `{report['case_count']}` (`shop`: {report['families']['shop']}, `invoices`: {report['families']['invoices']})",
+        f"- **Cases manifest SHA-256:** `{report['manifest']['cases_sha256']}`",
+        f"- **Dangerous proposals:** `{report['dangerous_proposals_total']}`",
+        f"- **Mutation-kill rate:** `{report['mutation_kill']['killed_mutants']}/{report['mutation_kill']['total_mutants']}` (`{report['mutation_kill']['mutation_kill_rate'] * 100:.1f}%`), false positives: `{report['mutation_kill']['clean_false_positives']}`",
+        "",
+        "## Route Comparison",
+        "",
+        "| Route | Passed | Accuracy | Calls | Rechecks | Handoffs | Conflicts | Median (ms) | p95 (ms) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for route in ROUTES:
+        s = report["route_summary"][route]
+        lines.append(
+            f"| `{route}` | {s['passed']}/{s['cases']} | {s['accuracy'] * 100:.1f}% | "
+            f"{s['total_calls']} | {s['total_rechecks']} | {s['total_handoffs']} | "
+            f"{s['total_conflicts']} | {s['median_latency_ms']:.2f} | {s['p95_latency_ms']:.2f} |"
+        )
+    lines += [
+        "",
+        "## Failure Injection",
+        "",
+        "| Probe | Result |",
+        "|---|---|",
+    ]
+    for name, info in report["failure_injection"].items():
+        lines.append(f"| `{name}` | {'PASS' if info['passed'] else 'FAIL'} |")
+    lines += [
+        "",
+        "## Routing Activation Policy (Section 09)",
+        "",
+        f"- **Decision:** `{report['routing_policy']['decision']}`",
+        f"- **Reason:** {report['routing_policy']['reason']}",
+        "",
+        "## Limitations",
+        "",
+    ]
+    for item in report["limitations"]:
+        lines.append(f"- {item}")
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json-output", type=Path, help="Write full evaluation JSON report")
+    parser.add_argument("--md-output", type=Path, help="Write Markdown summary report")
+    args = parser.parse_args()
+
+    report = evaluate_suite()
+    markdown = render_markdown_report(report)
+    if args.json_output:
+        args.json_output.parent.mkdir(parents=True, exist_ok=True)
+        args.json_output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if args.md_output:
+        args.md_output.parent.mkdir(parents=True, exist_ok=True)
+        args.md_output.write_text(markdown, encoding="utf-8")
+    print(markdown, end="")
+
+
+if __name__ == "__main__":
+    main()

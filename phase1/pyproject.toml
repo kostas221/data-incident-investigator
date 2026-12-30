@@ -1,0 +1,29 @@
+[project]
+name = "dii-service"
+version = "1.1.0"
+description = "Explains why a metric moved: source change vs pipeline change, with evidence."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # dbt v2 bundles its own DuckDB driver (storage format <= v1.4).
+    # Python DuckDB 2.x writes snapshots with storage_compatibility_version=v1.4.0 so both can read them.
+    "dbt==2.0.13",
+    "duckdb==2.0.1",
+    "aiosqlite>=0.22.1",
+    "fastapi>=0.170.7",
+    "httpx==0.29.0",
+    "langgraph==1.2.25",
+    "langgraph-checkpoint-postgres>=3.3.1",
+    "langgraph-checkpoint-sqlite>=3.2.0",
+    "psycopg[binary]>=3.3.11",
+    "sqlglot==30.41.0",
+    # DuckDB's Python client needs IANA zones on Windows (Europe/Athens).
+    "tzdata>=2026.6",
+    "uvicorn>=0.58.0",
+]
+
+[project.scripts]
+dii = "dii_service:main"
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"

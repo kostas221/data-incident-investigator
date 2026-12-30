@@ -13,3 +13,53 @@ jobs:
       - run: uv run --no-sync pytest -q
       - run: uv run --no-sync python benchmarks/report.py
       - run: node --check viewer/app.js && node --check viewer/data.js
+  legacy-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ad575f3fab348a0f74af87615f9e0992dd316018
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --python 3.12
+      - run: uv run --no-sync pytest -q
+      - run: uv run --no-sync python benchmarks/report.py
+  phase1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: dii
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: dii_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dii -d dii_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DII_TEST_POSTGRES: postgresql://dii:local_ci_only@127.0.0.1:5432/dii_test
+      LANGGRAPH_STRICT_MSGPACK: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --python 3.12
+      - run: uv pip install --require-hashes -r phase1/requirements.txt
+      - run: uv sync --project phase1 --locked --python 3.12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm --prefix phase1/web ci --ignore-scripts
+      - run: npm --prefix phase1/web run build
+      - run: git diff --exit-code -- phase1/web/dist
+      - run: .venv/bin/python phase1/verify_case_004.py .
+      - run: .venv/bin/python phase1/shop_replay.py
+      - run: .venv/bin/python phase1/contract_attribution.py demo/case_004 --lock phase1/projects/case_004.lock.json --summary
+      - working-directory: phase1
+        run: .venv/bin/python -m unittest discover -s tests -v
+      - run: phase1/.venv/bin/python phase1/check_web.py

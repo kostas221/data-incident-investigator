@@ -1,0 +1,14 @@
+{
+  "inputs": {
+    "after_sql": "256232ac2ed1558ff1dacf1dfdb1342a3a49ce8ba7970e7d1a3d198256d7718f",
+    "before_sql": "0be0b525367d263a0b338181bda677b567c119a9776b07477ca34b1856d901cb",
+    "case": "ea0238a8bf0ab21752c409a3830d168bff32e320263f01ee4c580868f3888432",
+    "manifest": "012566b000fc0b101b4113eff314d8040b1e483822c61c442a3b993acc7e8207",
+    "metric_sql": "c0310e8b65cb940e05e5ee375f19ffbcfe85f0dcefc62e0e7ccdf46906ea55f3",
+    "project": "7e213648f00a418a4361f62dd0be0c4df0ff6076e4b35f11ac856576c6683418",
+    "run_results": "4302a3088d0c19cb3db02eaf1345c3e1fedd0e314a5298f3d4d7ca73b835ecc9",
+    "snapshot": "15befea43c89842aade84b50396557165534d6aadc46cf056df32ccdf51cfb77"
+  },
+  "publication_mode": "historical_published",
+  "schema_version": 1
+}

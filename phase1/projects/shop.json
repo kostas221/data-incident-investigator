@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "project_id": "shop",
+  "dbt_project": "dii",
+  "metric": "daily_net_revenue",
+  "currency": "EUR",
+  "timezone": "Europe/Athens",
+  "period_column": "business_date",
+  "amount_column": "net_cents",
+  "business_key": ["order_id"],
+  "expected_relation": "main.stg_orders",
+  "observed_relation": "main.int_orders_with_store",
+  "metric_relation": "main.fct_daily_revenue",
+  "metric_amount_column": "net_revenue_cents",
+  "contract": "preserve_one_row_date_and_amount_per_eligible_order",
+  "eligible_rows": "all_rows_in_expected_relation",
+  "model_inputs": ["main.stg_orders", "main.stg_stores"],
+  "loaded_relation": "raw.orders",
+  "loaded_at_column": "_loaded_at",
+  "source_relation": "source_control.daily_totals",
+  "source_recorded_at_column": "recorded_at",
+  "source_count_column": "order_count"
+}

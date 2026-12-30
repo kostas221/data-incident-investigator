@@ -1,0 +1,27 @@
+{
+  "invoices-b01": {
+    "projects/invoices/dbt/dbt_project.yml": "bf3e3e5f95013dc8da40782317d469d7a9f9d45e08aea080b8085b04846852c4",
+    "projects/invoices/dbt/models/fct_daily_invoiced.sql": "268f294503a939b42e7dcf977fb3778a2236b100b5ec8ef6f7c11df72c09fa4e",
+    "projects/invoices/dbt/models/int_invoices_with_payments.sql": "59321e4f386e573589679a421b6182c5ee6f487d54d9013a0aabcb43f6b47591",
+    "projects/invoices/dbt/models/int_payment_summary.sql": "e907ad1e28d623137e4fac654053c77a941a53fafd8048c7ced3e70639ae1541",
+    "projects/invoices/dbt/models/sources.yml": "7241774d12137507ce71059400969cea2b646592a5b0a50e7a21a1de40b2ab04",
+    "projects/invoices/dbt/models/stg_invoices.sql": "29c3f861caf5c7fa2dc5882e18525125be0e0ae03cf44da70a7d480a29b49472",
+    "projects/invoices/dbt/profiles.yml": "a1721c4b90bf4ebd09bcbf0425692072c8caab03755a706fa9997851d34160e8",
+    "projects/invoices/dbt/tests/assert_invoice_composite_join_preserves_grain.sql": "86effc586b8bb5e4bf2504c7600b2686e916607428204f30c9da56d3b6b4f538",
+    "projects/invoices/fixtures/B01.json": "8932dfab0483cff41b01c4cbf45f48f5e3909eb058178e7946086a6da78e8992",
+    "projects/invoices/project.json": "bd30a245ad6e6d8b4200cb61c5d050fa20c904a9cd9514adcac2a949086c1ce1",
+    "projects/invoices/variants/invoice_id_only.sql": "d05f9b879e3ad79c3b6dd93ba95f31782d3ac942f7e42b93d6ce340df84570ab"
+  },
+  "shop": {
+    "../dbt_project/dbt_project.yml": "0d8d101baa90f3291691e576bbde6f2a57aca7e0072fa5db83247c33255d1755",
+    "../dbt_project/models/fct_daily_revenue.sql": "c0310e8b65cb940e05e5ee375f19ffbcfe85f0dcefc62e0e7ccdf46906ea55f3",
+    "../dbt_project/models/int_orders_with_store.sql": "0be0b525367d263a0b338181bda677b567c119a9776b07477ca34b1856d901cb",
+    "../dbt_project/models/sources.yml": "bda9db8cf6387125e1a931bb0eb4ae3e48b38255e59a1ce0b7985993c3c38394",
+    "../dbt_project/models/stg_orders.sql": "6d9d0fcc405915d5307fd6dc8d36097da635fa62fd8356e899253e94b586a568",
+    "../dbt_project/models/stg_stores.sql": "6d65c8abeb9ee0504de0fdb33089887e9c6fa82de4dbcc0e85fd1f4c5f90714d",
+    "../dbt_project/profiles.yml": "5dcf0e552ed0776599da9402f80937320e16adf7f8432a2effe98cf5fd95afee",
+    "../dbt_project/tests/assert_store_join_preserves_orders.sql": "b4d84748705da545e1ab401294c0387cbfe53add97bc1cb2860dcd1b1288f59b",
+    "projects/case_004.lock.json": "c16aee648562a73784c60689e1f4eb9dde50aa2ff61342fddeda380b84a8ba9f",
+    "projects/shop.json": "7e213648f00a418a4361f62dd0be0c4df0ff6076e4b35f11ac856576c6683418"
+  }
+}

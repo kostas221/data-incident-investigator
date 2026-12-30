@@ -1,0 +1,8 @@
+version: 2
+
+sources:
+  - name: billing
+    schema: raw
+    tables:
+      - name: invoice_extract
+      - name: payments
