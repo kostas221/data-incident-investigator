@@ -105,8 +105,8 @@ def workflow(saver, store, job, token):
 
     def investigate(state):
         evidence = state["evidence"]
-        choice = route_investigation(evidence, job["options"]["route"])
-        emit("routed", role="router", route=choice.route)
+        choice = route_investigation(evidence, job["options"]["route"], team_enabled=True)
+        emit("routed", role="router", route=choice.route, reason=choice.reason)
 
         def simulate(request):
             if request.assignment.role == job["options"].get("timeout_worker"):
@@ -147,8 +147,13 @@ async def execute(store, saver, job, token):
             await advance("rejected", error="incomplete_report")
             return
         await advance("validating", role="remediation")
-        proposal = await asyncio.to_thread(remediate, job["incident"]["preset"])
+        def progress(kind, **payload):
+            store.advance(rid, token, kind, role="remediation", **payload)
+
+        proposal = await asyncio.to_thread(remediate, job["incident"]["preset"], parent=parent, emit=progress)
+        verified_parent(await asyncio.to_thread(store.read, job["parent_run_id"]), job)
         if (proposal["validation_state"] != "awaiting_human_review"
+                or proposal["run_id"] != parent["id"]
                 or proposal["project_hash"] != job["incident"]["project_version"]
                 or proposal["case_id"] != parent["report"]["case_id"]
                 or proposal["logical_snapshot_sha256"] != parent["evidence"].get("logical_snapshot_sha256")
@@ -161,7 +166,10 @@ async def execute(store, saver, job, token):
             return
         await advance("ready_for_review", proposal=proposal, source_report_hash=parent["report_hash"])
         return
-    if job["kind"] == "replay":
+    if job["kind"] == "run" and job["options"].get("mode") == "hybrid":
+        from hybrid_worker import run_hybrid
+        report, evidence = await run_hybrid(store, saver, job, token)
+    elif job["kind"] == "replay":
         await advance("replayed", source_report_hash=parent["report_hash"])
         # A replay links to the original trace. It emits no new provider calls or charges.
         original = parent["report"]
@@ -188,6 +196,15 @@ _SECRET_PATTERN = re.compile(r"(?i)(?:sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{16,}
 
 def _redact_error(exc: BaseException) -> str:
     return _SECRET_PATTERN.sub("[REDACTED]", str(exc))[:500]
+
+
+async def prune_checkpoint(store, saver, rid):
+    """Explicit retention operation. Never remove a resumable thread."""
+    item = await asyncio.to_thread(store.read, rid)
+    if item["state"] not in {"complete", "partial", "abstained", "cancelled", "failed"}:
+        return False
+    await saver.adelete_thread(rid)
+    return True
 
 
 async def work_once(store, saver):
@@ -242,4 +259,4 @@ async def backend(location, postgres):
                 await saver.setup()
                 yield store, saver
     finally:
-        await asyncio.to_thread(store.db.close)
+        await asyncio.to_thread(store.close)

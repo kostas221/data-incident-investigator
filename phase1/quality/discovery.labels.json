@@ -1,0 +1,10 @@
+{
+ "S201": [800,-800,0,{"S201b":"amount","S201c":"amount","S201d":"missing"}],
+ "I202": [-2000,2000,0,{"n/I202b":"amount","s/I202c":"amount","n/I202d":"fanout","s/I202d":"fanout"}],
+ "S203": [850,-950,0,{"S203c":"date"}],
+ "I204": [1150,-1150,0,{"s/I204c":"date"}],
+ "S205": [null,-1750,-750,{"S205c":"missing","S205d":"missing"}],
+ "I206": [null,5600,-1800,{"r/I206b":"fanout","s/I206b":"fanout","t/I206b":"fanout"}],
+ "S207": [null,0,-300,{"S207b":"amount","S207c":"amount"}],
+ "I208": [0,0,0,{"r/I208b":"amount","s/I208c":"amount"}]
+}

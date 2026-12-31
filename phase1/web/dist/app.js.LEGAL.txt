@@ -61,12 +61,14 @@ lucide-react/dist/esm/Icon.js:
 lucide-react/dist/esm/createLucideIcon.js:
 lucide-react/dist/esm/icons/activity.js:
 lucide-react/dist/esm/icons/arrow-down-right.js:
+lucide-react/dist/esm/icons/arrow-right-left.js:
 lucide-react/dist/esm/icons/arrow-right.js:
 lucide-react/dist/esm/icons/arrow-up-right.js:
 lucide-react/dist/esm/icons/book-open.js:
 lucide-react/dist/esm/icons/chart-no-axes-combined.js:
 lucide-react/dist/esm/icons/check.js:
 lucide-react/dist/esm/icons/chevron-right.js:
+lucide-react/dist/esm/icons/clock-3.js:
 lucide-react/dist/esm/icons/code-xml.js:
 lucide-react/dist/esm/icons/database.js:
 lucide-react/dist/esm/icons/download.js:
@@ -80,6 +82,7 @@ lucide-react/dist/esm/icons/radio.js:
 lucide-react/dist/esm/icons/receipt.js:
 lucide-react/dist/esm/icons/refresh-ccw.js:
 lucide-react/dist/esm/icons/search.js:
+lucide-react/dist/esm/icons/shield-alert.js:
 lucide-react/dist/esm/icons/shield-check.js:
 lucide-react/dist/esm/icons/shopping-bag.js:
 lucide-react/dist/esm/icons/square.js:

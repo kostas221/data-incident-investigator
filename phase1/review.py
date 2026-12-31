@@ -40,11 +40,26 @@ def current(item):
         return False
 
 
+def source_current(store, item):
+    source = item["proposal"].get("source")
+    if not source:
+        return item.get("options", {}).get("mode") != "hybrid"
+    try:
+        parent = store.load(item["parent_run_id"])
+        return (parent["id"] == source["run_id"] == item["proposal"]["run_id"]
+                and parent["state"] == "complete" and parent["incident"] == item["incident"]
+                and parent["incident_id"] == item["incident_id"]
+                and source["report_hash"] == item["source_report_hash"] == parent["report_hash"] == fingerprint(parent["report"])
+                and source["evidence_hash"] == parent["evidence_hash"] == fingerprint(parent["evidence"]))
+    except (Missing, KeyError, TypeError):
+        return False
+
+
 def checked(store, pid):
     item = store.load(pid, True)
     if item["kind"] != "proposal":
         raise Missing
-    if item["state"] in {"approved", "ready_for_review", "publishing"} and not current(item):
+    if item["state"] in {"approved", "ready_for_review", "publishing"} and (not current(item) or not source_current(store, item)):
         item["state"] = "stale"
         store.event(item, "stale", role="verifier")
     return item

@@ -31,7 +31,7 @@ class Incident(BaseModel):
 
 class Options(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    mode: Literal["offline"] = "offline"
+    mode: Literal["offline", "hybrid"] = "offline"
     route: Literal["auto", "rules", "single", "team"] = "auto"
     budget_profile: Literal["demo"] = "demo"
     timeout_worker: Literal["pipeline", "data"] | None = None
@@ -86,7 +86,7 @@ def create_app(location, postgres=False, workers=1):
     def health():
         if any(t.done() for t in app.state.workers):
             raise HTTPException(503, "Worker stopped")
-        return {"backend": "postgresql" if postgres else "sqlite", "workers": workers, "mode": "offline"}
+        return {"backend": "postgresql" if postgres else "sqlite", "workers": workers, "mode": "offline", "hybrid_enabled": os.getenv("DII_ENABLE_HYBRID") == "1"}
 
     @app.get("/v1/projects")
     def projects():
@@ -105,6 +105,11 @@ def create_app(location, postgres=False, workers=1):
     def start(iid: str, body: Options, key: Key):
         if body.timeout_worker and body.route != "team":
             raise HTTPException(422, "Timeout simulations require team routing")
+        if body.mode == "hybrid":
+            if os.getenv("DII_ENABLE_HYBRID") != "1":
+                raise HTTPException(403, "Hybrid runs disabled on this server")
+            if body.timeout_worker or body.route == "rules":
+                raise HTTPException(422, "Hybrid requires auto, single or team without simulated failures")
         data = body.model_dump(exclude_none=True)
         return change(key, ["runs", iid], data, lambda: store().enqueue(iid, data))
 
@@ -119,6 +124,10 @@ def create_app(location, postgres=False, workers=1):
         return dict({k: v for k, v in item.items() if k != "evidence"}, allowed_actions=actions)
 
     def eligible(item):
+        if item["options"].get("mode") == "hybrid":
+            from remediation import verified_hybrid
+            if not verified_hybrid(item["report"], item["evidence"]):
+                return False
         return item["state"] == "complete" and any(
             e["kind"] == "pipeline_version_effect" and e["cents"] for e in item["report"]["accepted_effects"])
 

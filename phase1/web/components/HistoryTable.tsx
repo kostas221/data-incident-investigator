@@ -66,7 +66,13 @@ export function HistoryTable({ full = false }: { full?: boolean }) {
                       {r.incident.case_id} · {r.id.slice(0, 7)}
                     </p>
                   </td>
-                  <td>{r.kind}</td>
+                  <td>
+                    {r.kind === "run"
+                      ? r.options.mode === "hybrid"
+                        ? "Live AI"
+                        : "Offline"
+                      : r.kind}
+                  </td>
                   <td>{r.kind === "run" ? r.options.route : "—"}</td>
                   <td>
                     {date(r.created_at)}

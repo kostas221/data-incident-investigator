@@ -16,7 +16,34 @@ export type Report = {
   row_reasons?: Record<string, number>;
   residual_cents: number;
   decision: { route: string };
-  budget: { settled_micro_usd: number; committed_tokens: number };
+  budget: {
+    settled_micro_usd: number;
+    committed_tokens?: number;
+    limit_micro_usd?: number;
+  };
+  model?: string;
+  calls?: { slot: string; input: number; output: number; cost: number }[];
+  hybrid?: {
+    verified: boolean;
+    reason?: string;
+    issues?: string[];
+    calculation?: {
+      source_cents: number | null;
+      impact_cents: number;
+      residual_cents: number;
+      control_status: string;
+    };
+    trace: Record<
+      string,
+      {
+        tool: string;
+        rows?: number;
+        sha256?: string;
+        from?: string;
+        citations?: string[];
+      }[]
+    >;
+  };
   attribution?: Record<string, number>;
   accepted_effects: { kind: string; cents: number }[];
   unresolved: string[];
@@ -53,7 +80,7 @@ export type Run = {
   incident: Incident;
   kind: string;
   state: string;
-  options: { route: string };
+  options: { route: string; mode?: string };
   created_at: string;
   finished_at?: string;
   started_at?: string;
@@ -80,7 +107,7 @@ export type Log = {
   kind: string;
   role: string;
   occurred_at: string;
-  payload: Record<string, string>;
+  payload: Record<string, string | number>;
 };
 
 export type Row = {

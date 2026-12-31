@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from serve import create_app
 from service_store import ATTEMPTS, LostLease, Store
-from service_worker import backend, catalog, execute, workflow
+from service_worker import backend, catalog, execute, prune_checkpoint, workflow
 
 
 def headers(key=None):
@@ -43,22 +43,30 @@ def expire(store, rid):
         store.sql("UPDATE dii_jobs SET available=0 WHERE run_id=?", rid)
 
 
-async def recovery(location, pg):
+async def recovery(location, pg, boundary='collect'):
     async with backend(location, pg) as (store, saver):
         rid = enqueue(store)
         job, token = store.claim()
         config = {"configurable": {"thread_id": rid}}
         graph = workflow(saver, store, job, token)
-        await graph.ainvoke({"run_id": rid}, config, interrupt_after=["collect"], durability="sync")
-        assert (await graph.aget_state(config)).next == ("investigate",)
+        await graph.ainvoke({"run_id": rid}, config, interrupt_after=[boundary], durability="sync")
+        assert (await graph.aget_state(config)).next == {"collect": ("investigate",), "investigate": ("verify",), "verify": ()}[boundary]
+        assert not await prune_checkpoint(store, saver, rid)
         expire(store, rid)
     async with backend(location, pg) as (store, saver):
         job, token = store.claim()
         with patch("service_worker.analyze_incident", side_effect=AssertionError("repeated collection")):
-            await execute(store, saver, job, token)
+            if boundary == "collect":
+                await execute(store, saver, job, token)
+            else:
+                with patch("service_worker.Investigation", side_effect=AssertionError("repeated investigation")):
+                    await execute(store, saver, job, token)
         assert store.read(rid)["state"] == "complete"
         assert store.read(rid)["attempt"] == 2
         assert (await saver.aget_tuple(config)).checkpoint["channel_values"]["report"]["verdict"] == "complete"
+        assert await prune_checkpoint(store, saver, rid)
+        assert await saver.aget_tuple(config) is None
+        assert store.read(rid)["state"] == "complete"
 
 
 def api_roundtrip(location, pg):
@@ -113,12 +121,23 @@ class ServiceTests(unittest.TestCase):
         api_roundtrip(self.location, False)
 
     def test_recover_from_checkpoint(self):
-        asyncio.run(recovery(self.location, False))
+        for step in ("collect", "investigate", "verify"):
+            asyncio.run(recovery(self.location, False, step))
 
     @unittest.skipUnless(os.getenv("DII_TEST_POSTGRES"), "Requires a dedicated PostgreSQL test database")
     def test_postgres(self):
         db = os.environ["DII_TEST_POSTGRES"]
-        asyncio.run(recovery(db, True), loop_factory=asyncio.SelectorEventLoop)
+        for step in ("collect", "investigate", "verify"):
+            asyncio.run(recovery(db, True, step), loop_factory=asyncio.SelectorEventLoop)
+        reader = Store(db, True)
+        self.addCleanup(reader.close)
+        writer = Store(db, True)
+        self.addCleanup(writer.close)
+        seen = reader.event_token()
+        rid = enqueue(writer)
+        self.assertGreater(reader.wait_for_event(seen, 3), seen)
+        with writer.transaction():
+            writer.cancel(rid)
         api_roundtrip(db, True)
 
     def test_cancel_validation_and_missing(self):

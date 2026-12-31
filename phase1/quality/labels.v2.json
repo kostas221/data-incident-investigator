@@ -1,0 +1,18 @@
+{
+  "S01": ["source_only","complete",-300,null,0,false,true,{}],
+  "S02": ["join_only","complete",null,-400,0,true,true,{"S02c":"missing_key"}],
+  "S03": ["mixed","complete",-200,-300,0,true,true,{"S03c":"missing_key","S03d":"missing_key"}],
+  "S04": ["missing_source","partial",null,-250,-300,false,false,{"S04c":"missing_key"}],
+  "S05": ["offsetting","complete",null,0,0,false,true,{"S05b":"amount_mismatch","S05c":"amount_mismatch"}],
+  "S06": ["null_date","partial",null,0,0,false,true,{"S06c":"business_date_shifted_or_null"}],
+  "S07": ["interaction","complete",-100,100,0,false,true,{"S07x":"missing_key","S07c":"missing_key"}],
+  "S08": ["growth_clean","complete",250,null,0,false,true,{}],
+  "I01": ["source_only","complete",-150,null,0,false,true,{}],
+  "I02": ["collision_only","complete",null,1000,0,true,true,{"n/I02b":"fanout","s/I02b":"fanout"}],
+  "I03": ["mixed","complete",-200,800,0,true,true,{"n/I03b":"fanout","s/I03b":"fanout"}],
+  "I04": ["missing_source","partial",null,700,-300,false,false,{"n/I04b":"fanout","s/I04b":"fanout"}],
+  "I05": ["split_payments_clean","complete",null,null,0,false,true,{}],
+  "I06": ["upstream_dup","partial",null,null,200,false,false,{"n/I06b":"duplicate_expected_key"}],
+  "I07": ["offsetting","complete",null,0,0,false,true,{"n/I07b":"amount_mismatch","n/I07c":"amount_mismatch"}],
+  "I08": ["republished_interaction","complete",-100,200,0,false,true,{"n/I08x":"fanout","s/I08x":"fanout","n/I08b":"fanout","s/I08b":"fanout"}]
+}

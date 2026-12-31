@@ -678,3 +678,136 @@ details[open] summary:before {
     padding-top: 4px;
   }
 }
+.switcher {
+  display: flex;
+  background: #eef0f7;
+  border-radius: 10px;
+  padding: 4px;
+  margin-bottom: 8px;
+}
+.switcher button {
+  flex: 1;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.switcher button[aria-pressed="true"] {
+  background: white;
+  color: var(--blue);
+  box-shadow: 0 1px 5px #17233b24;
+}
+.billing {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.55;
+  margin-bottom: 18px;
+}
+.billing details,
+.verification details {
+  margin: 8px 0 0;
+  padding: 0;
+  border: none;
+  overflow-wrap: anywhere;
+}
+.billing summary,
+.verification summary {
+  color: var(--blue);
+  font-size: 13px;
+}
+.meters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.meters b {
+  display: block;
+  color: #17233b;
+  font-size: clamp(16px, 1.4vw, 21px);
+  margin: 5px 0;
+}
+.telemetry progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--blue);
+  margin-top: 16px;
+}
+.telemetry .chip {
+  margin-left: auto;
+  font-size: 12px;
+}
+.transfer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  margin-top: 14px;
+  color: #374170;
+  font-size: 13px;
+}
+.verification h3 svg,
+.transfer svg {
+  color: #087962;
+}
+.verification details {
+  margin-top: 20px;
+}
+.verification details div {
+  margin-top: 10px;
+  text-transform: capitalize;
+}
+.event p {
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+.event time,
+.event i {
+  flex-shrink: 0;
+}
+.event[data-kind="evidence_handoff"] i,
+.event[data-kind="verified"] i {
+  background: #087962;
+}
+.event[data-kind="checkpoint_saved"] i {
+  background: #8491a8;
+}
+.event[data-kind="failed"] i,
+.event[data-kind="abstained_evidence"] i {
+  background: #c94728;
+}
+.telemetry .warn {
+  color: #b44224;
+}
+@media (max-width: 620px) {
+  .meters {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .meters div {
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 8px;
+  }
+  .telemetry h3 {
+    flex-wrap: wrap;
+  }
+}
+
+.eventList {
+  max-height: min(70vh, 670px);
+  overflow-y: auto;
+  padding: 5px 8px 0 5px;
+  scrollbar-width: thin;
+}
+.eventList:focus-visible {
+  outline: 2px solid var(--blue);
+}
+@media (min-width: 1101px) {
+  .timeline {
+    position: sticky;
+    top: 18px;
+  }
+}

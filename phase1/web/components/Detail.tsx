@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { GitPullRequest, Radio, RefreshCcw, Square } from "lucide-react";
 import {
   active,
@@ -16,7 +16,15 @@ import { Badge, Notice } from "./Primitives";
 import { ReportView } from "./ReportView";
 import { Review } from "./Review";
 
+import { LiveRun, describe } from "./LiveRun";
 const SSE_EVENTS = [
+  "llm_reserved",
+  "llm_completed",
+  "tool_read",
+  "evidence_handoff",
+  "checkpoint_saved",
+  "checkpoint_restored",
+  "abstained_evidence",
   "queued",
   "running",
   "resumed",
@@ -27,6 +35,9 @@ const SSE_EVENTS = [
   "recheck",
   "verified",
   "validating",
+  "remediation_planned",
+  "sql_replayed",
+  "sandbox_check",
   "replayed",
   "complete",
   "failed",
@@ -52,12 +63,18 @@ const TERMINAL_EVENTS = [
 ];
 
 export function Detail({ id }: { id: string }) {
+  const timeline = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
   const [tick, refresh] = useState(0);
   const [events, log] = useState<Log[]>([]);
   const [busy, setBusy] = useState(false);
   const [failure, fail] = useState("");
   const { value: r, error } = useLoad<Run>(url(id), tick);
   const live = r ? active(r) : true;
+  useEffect(() => {
+    const list = timeline.current;
+    if (list && r && live && follow.current) list.scrollTop = list.scrollHeight;
+  }, [events, r, live]);
   useEffect(() => {
     if (r?.state !== "publishing") return;
     const timer = setInterval(() => refresh((t) => t + 1), 4000);
@@ -71,17 +88,21 @@ export function Detail({ id }: { id: string }) {
     function add(e: Log) {
       if (!stopped && e.sequence > cursor) {
         cursor = e.sequence;
-        log((xs) => [...xs, e]);
+        log((xs) =>
+          xs.some((row) => row.sequence === e.sequence) ? xs : [...xs, e],
+        );
       }
     }
     async function poll() {
       try {
-        const p = await api<{ events: Log[]; terminal: boolean }>(
-          url(id) + "/events?poll=true&after=" + cursor,
-        );
+        const p = await api<{
+          events: Log[];
+          terminal: boolean;
+          version?: number;
+        }>(url(id) + "/events?poll=true&after=" + cursor);
         if (stopped) return;
         p.events.forEach(add);
-        if (p.terminal) {
+        if (p.terminal && cursor >= (p.version ?? 0)) {
           refresh((t) => t + 1);
           return;
         }
@@ -91,7 +112,6 @@ export function Detail({ id }: { id: string }) {
       timer = window.setTimeout(poll, 1200);
     }
     if (!live || !window.EventSource) {
-      log([]);
       poll();
     } else {
       source = new EventSource(url(id) + "/events");
@@ -140,6 +160,7 @@ export function Detail({ id }: { id: string }) {
   }
   if (!r) return <Notice text={error} />;
   const report = r.report;
+  const hybrid = r.kind === "run" && r.options.mode === "hybrid";
   return (
     <>
       <div className="row spread">
@@ -185,7 +206,8 @@ export function Detail({ id }: { id: string }) {
       {failure && <Notice text={failure} />}
       <div className="details">
         <div>
-          {live && (
+          {hybrid && <LiveRun run={r} events={events} />}
+          {live && !hybrid && (
             <section className="panel">
               <h3>
                 <RefreshCcw className="spin" />
@@ -227,22 +249,29 @@ export function Detail({ id }: { id: string }) {
           <h3>
             <Radio /> {live ? "Live timeline" : "Timeline"}
           </h3>
-          {events.map((e) => (
-            <div className="event" key={e.sequence}>
-              <i />
-              <div>
-                <strong>{human(e.kind)}</strong>
-                <p>
-                  {e.role}{" "}
-                  {e.payload.route ||
-                    (e.payload.axis === e.role ? "" : e.payload.axis)}{" "}
-                  {e.payload.status}
-                </p>
+          <div
+            className="eventList"
+            ref={timeline}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              follow.current =
+                el.scrollHeight - el.scrollTop - el.clientHeight < 45;
+            }}
+            tabIndex={0}
+            aria-label="Run events"
+          >
+            {events.map((e) => (
+              <div className="event" data-kind={e.kind} key={e.sequence}>
+                <i />
+                <div>
+                  <strong>{describe(e)[0]}</strong>
+                  <p>{describe(e)[1]}</p>
+                </div>
+                <time>{clock(e.occurred_at)}</time>
               </div>
-              <time>{clock(e.occurred_at)}</time>
-            </div>
-          ))}
-          {report && (
+            ))}
+          </div>
+          {report && !hybrid && (
             <p>
               {r.kind === "replay"
                 ? "Stored replay · no new calls"

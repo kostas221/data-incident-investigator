@@ -13,7 +13,9 @@ import type { Incident } from "../types";
 import { HistoryTable } from "./HistoryTable";
 import { Notice } from "./Primitives";
 
-export function Dashboard() {
+export function Dashboard({ enabled }: { enabled: boolean }) {
+  const [paid, setPaid] = useState(false);
+  const hybrid = paid && enabled;
   const { value: list, error } = useLoad<Incident[]>("/v1/projects");
   const [index, select] = useState(0);
   const [route, setRoute] = useState("team");
@@ -41,7 +43,7 @@ export function Dashboard() {
         "/v1/incidents/" + created.incident_id + "/runs",
         route === "timeout"
           ? { route: "team", timeout_worker: "pipeline" }
-          : { route },
+          : { route, mode: hybrid ? "hybrid" : "offline" },
       );
       location.hash = link(r.run_id);
     } catch (e) {
@@ -108,6 +110,46 @@ export function Dashboard() {
           <h3>
             <Workflow /> Investigation
           </h3>
+          <div
+            className="switcher"
+            role="group"
+            aria-label="Investigation mode"
+          >
+            <button
+              aria-pressed={!hybrid}
+              disabled={busy}
+              onClick={() => setPaid(false)}
+            >
+              Offline
+            </button>
+            <button
+              aria-pressed={hybrid}
+              disabled={busy || !enabled}
+              onClick={() => {
+                setPaid(true);
+                setRoute("auto");
+              }}
+            >
+              Live AI
+            </button>
+          </div>
+          {hybrid ? (
+            <div className="billing">
+              GPT-5.4 mini · Up to 8 calls · $0.06 limit per run. Selected
+              evidence is sent to OpenAI.
+            </div>
+          ) : (
+            <div className="billing">
+              Local simulation · No API charges
+              {!enabled && (
+                <details>
+                  <summary>Enable Live AI</summary>Restart the API and workers
+                  with DII_ENABLE_HYBRID=1 and configure OPENAI_API_KEY in
+                  phase1/.env.
+                </details>
+              )}
+            </div>
+          )}
           <label>
             Agent routing
             <select
@@ -118,15 +160,23 @@ export function Dashboard() {
               <option value="team">Team · Data + Pipeline</option>
               <option value="auto">Auto · Rule-first</option>
               <option value="single">Single agent</option>
-              <option value="rules">Rules only</option>
-              <option value="timeout">Team · Simulate pipeline timeout</option>
+              {!hybrid && <option value="rules">Rules only</option>}
+              {!hybrid && (
+                <option value="timeout">
+                  Team · Simulate pipeline timeout
+                </option>
+              )}
             </select>
           </label>
           <p>
             {
               {
-                team: "Run two agents in parallel with one targeted recheck if needed.",
-                auto: "Let the router choose rules or a single agent.",
+                team: hybrid
+                  ? "Investigate source and pipeline changes in parallel."
+                  : "Run two agents in parallel with one targeted recheck if needed.",
+                auto: hybrid
+                  ? "Data and Pipeline investigate independently and share evidence on request."
+                  : "Choose rules, one agent or a team based on available evidence.",
                 single: "One agent checks both sources of change.",
                 rules: "Use deterministic attribution only.",
                 timeout:
@@ -136,7 +186,11 @@ export function Dashboard() {
           </p>
           <button className="primary" disabled={busy} onClick={() => start(p)}>
             <Play size={16} />
-            {busy ? "Starting…" : "Start investigation"}
+            {busy
+              ? "Starting…"
+              : hybrid
+                ? "Start Live AI run"
+                : "Start investigation"}
           </button>
           {failure && <Notice text={failure} />}
         </div>

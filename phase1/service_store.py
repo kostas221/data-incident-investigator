@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from threading import Condition, RLock, local
+from threading import Condition, Event, RLock, Thread, local
 from uuid import uuid4
 
 import psycopg
@@ -92,7 +92,31 @@ class Store:
                     elif version == 3:
                         self.sql("UPDATE dii_requests SET created_at=? WHERE created_at IS NULL", time.time())
 
+        self._stop = Event()
+        if self.pg:
+            self._ready = Event()
+            self._listener = Thread(target=self._listen, daemon=True)
+            self._listener.start()
+            self._ready.wait(2)
+
+    def _listen(self):
+        # Dedicated session. Event rows remain authoritative during reconnects.
+        while not self._stop.is_set():
+            try:
+                with psycopg.connect(self.location, autocommit=True, connect_timeout=3) as conn:
+                    conn.execute("LISTEN dii_events")
+                    self._ready.set()
+                    self._notify_local()
+                    while not self._stop.is_set():
+                        for _ in conn.notifies(timeout=0.25, stop_after=1):
+                            self._notify_local()
+            except psycopg.Error:
+                self._stop.wait(1)
+
     def close(self) -> None:
+        self._stop.set()
+        if self.pg:
+            self._listener.join(timeout=4)
         self.db.close()
 
     def _notify_local(self) -> None:

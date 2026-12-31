@@ -37,7 +37,11 @@ from runtime_guards import (
 )
 
 Axis = Literal["data", "pipeline"]
-RECHECK_QUESTION = "Check that the affected business keys reconcile to the version comparison."
+RECHECK_QUESTION = (
+    "Reassess pipeline effects using affected_keys and version_comparison. "
+    "Sum each period separately. Missing keys or changed amounts can offset even when totals match. "
+    "Cite both evidence names. Source control, if shared, is context only."
+)
 MECHANISMS = {"data": "source_change", "pipeline": "pipeline_version_effect"}
 REQUIRED = {"data": {"source_control"}, "pipeline": {"version_comparison", "affected_keys"}}
 
@@ -78,17 +82,26 @@ def route_investigation(report, mode="auto", *, team_enabled=False):
     """Use known evidence availability and independent hypotheses to assign work."""
     if mode not in {"auto", "rules", "single", "team"}:
         raise ValueError(f"Unknown investigation mode: {mode}")
-    if report["verdict"] == "abstained":
+    if report.get("verdict") == "abstained":
         return Decision("rules", (), report["reason"])
-    by_effect = {effect["kind"] for effect in report["effects"]}
-    available: tuple[Axis, ...] = tuple(axis for axis, available in (
-        ("data", report["source_control_cents"] is not None),
-        ("pipeline", bool(report["affected_keys_count"] or "pipeline_version_effect" in by_effect)),
-    ) if available)
-    if mode == "rules" or not available:
-        return Decision("rules", (), "no_additional_supported_investigation_needed")
-    if mode == "auto" and report["verdict"] == "complete" and "pipeline" not in available:
-        return Decision("rules", (), "source_replay_resolves_alert")
+    if mode == "rules":
+        return Decision("rules", (), "rules_requested")
+    if report.get("requires_discovery"):
+        collaboration = mode == "team" or (mode == "auto" and team_enabled)
+        return Decision("team" if collaboration else "single", ("data", "pipeline"),
+                        "independent_source_and_output_probes")
+    control = report.get("source_control_cents")
+    pipeline = bool(report.get("affected_keys_count") or report.get("row_diff"))
+    available: tuple[Axis, ...] = tuple(axis for axis, present in (
+        ("data", control is not None), ("pipeline", pipeline),
+    ) if present)
+    if not available:
+        return Decision("rules", (), "no_investigable_evidence")
+    if mode == "auto":
+        if not pipeline and not report.get("issues"):
+            return Decision("rules", (), "source_replay_resolves_alert")
+        if pipeline and control is not None and control[0] == control[1]:
+            return Decision("single", ("pipeline",), "unchanged_control_check_rows")
     if mode == "team" or (mode == "auto" and team_enabled and len(available) == 2):
         return Decision("team" if len(available) == 2 else "single", available,
                         "independent_source_and_pipeline_evidence" if len(available) == 2 else "one_available_hypothesis")
@@ -180,7 +193,8 @@ class Investigation:
         start = time.monotonic()
         self.deadline = start + timeout_s
         self.initial_deadline = start + timeout_s * 0.6
-        self.ledger = ReservationLedger(pricing=None, max_total_micro_usd=0, max_total_tokens=max_tokens,
+        self.live = getattr(provider, "live_ledger", None) is not None
+        self.ledger = provider.live_ledger if self.live else ReservationLedger(pricing=None, max_total_micro_usd=0, max_total_tokens=max_tokens,
                                         deadline_monotonic=self.deadline)
         self.visibility = TurnVisibilityGuard(self.run_id)
         self.history = RunHistory()
@@ -226,12 +240,13 @@ class Investigation:
                               deadline)
         with self.trace.agent_span(agent_name=task.role, operation="invoke_agent", parent_span_id=self.parent,
                                    task_hypothesis=task.question, extra_attributes={
-                                       "dii.axis": task.axis, "dii.turn": task.turn, "dii.simulated": True,
+                                       "dii.axis": task.axis, "dii.turn": task.turn, "dii.simulated": not self.live,
                                    }) as span:
             result = guarded_llm_dispatch(
                 ledger=self.ledger, visibility=self.visibility, history=self.history, run_id=self.run_id,
-                role=task.role, response_turn=task.turn, reservation_id_prefix=f"{task.role}-{task.axis}-{task.turn}",
-                estimated_input_tokens=256, max_output_tokens=256, max_reasoning_tokens=0,
+                role=task.role, response_turn=task.turn, reservation_id_prefix=f"{self.run_id}-{task.role}-{task.axis}-{task.turn}",
+                estimated_input_tokens=4096 if self.live else 256, max_output_tokens=256, max_reasoning_tokens=0,
+                allow_transient_retry=not self.live,
                 invoke=lambda: bounded_provider(self.provider, request), deadline_monotonic=deadline,
             )
             if result.accepted_finding and not refs.issuperset(result.accepted_finding.evidence_refs):
@@ -242,7 +257,7 @@ class Investigation:
                     result.accepted_finding, finding_id=f"{task.role}:{task.axis}:{task.turn}",
                 ))
             span.attributes["dii.call.status"] = result.status.value
-            span.attributes["gen_ai.request.model"] = "offline_simulated"
+            span.attributes["gen_ai.request.model"] = self.provider.model if self.live else "offline_simulated"
             span.attributes["gen_ai.usage.input_tokens"] = result.input_tokens
             span.attributes["gen_ai.usage.output_tokens"] = result.output_tokens
             span.attributes["gen_ai.response.finish_reasons"] = (
@@ -268,9 +283,10 @@ class Investigation:
         if pipeline is None or self.decision.route != "team":
             return {}
         finding = pipeline.result.accepted_finding
-        if not (finding and finding.status != "refuted"
+        # A totals-only refutation cannot rule out offsetting row errors.
+        if not (finding and pipeline.assignment.turn == 1
                 and self.matches(pipeline, finding) and "version_comparison" in finding.evidence_refs
-                and "affected_keys" not in finding.evidence_refs and self.report["affected_keys_count"]):
+                and "affected_keys" not in finding.evidence_refs and self.report["row_diff"]):
             return {}
         data = tasks.get("data")
         handoff = None
@@ -284,6 +300,10 @@ class Investigation:
 
     def recheck(self, state):
         attrs = {"dii.trigger_finding_id": state["recheck_trigger"]}
+        visible = self.visibility.visible_refs_at_turn_start(role="pipeline", response_turn=3)
+        expected = REQUIRED["pipeline"] | ({"source_control"} if state.get("handoff") else set())
+        if visible != expected:
+            raise ValueError("Unexpected recheck evidence scope")
         if state.get("handoff"):
             attrs["dii.handoff_id"] = state["handoff"].packet_id
         with self.trace.agent_span(agent_name="pipeline", operation="recheck", parent_span_id=self.parent,
@@ -328,6 +348,8 @@ class Investigation:
             "unresolved": unresolved, "conflicts": merged.conflicts,
             "findings": [asdict(item) for item in merged.findings],
             "calls": [{"axis": o.assignment.axis, "role": o.assignment.role, "turn": o.assignment.turn,
+                       "judgment": o.result.accepted_finding.status if o.result.accepted_finding else None,
+                       "citations": list(o.result.accepted_finding.evidence_refs) if o.result.accepted_finding else [],
                        "status": o.result.status.value, "attempts": o.result.attempts} for o in outcomes],
         }}
 
@@ -348,13 +370,13 @@ class Investigation:
         graph.add_edge("recheck", "finalize")
         graph.add_edge("finalize", END)
         with self.trace.agent_span(agent_name="investigation", operation="investigate",
-                                   extra_attributes={"dii.route": self.decision.route, "dii.simulated": True}) as root:
+                                   extra_attributes={"dii.route": self.decision.route, "dii.simulated": not self.live}) as root:
             self.parent = root.span_id
             state = graph.compile().invoke({"outcomes": []}, config={"max_concurrency": 2})
             root.attributes["dii.verdict"] = state["verification"]["verdict"]
             root.attributes["dii.rechecks"] = int(bool(state.get("recheck")))
         return {
-            "run_id": self.run_id, "case_id": self.report["case_id"], "mode": "simulated",
+            "run_id": self.run_id, "case_id": self.report["case_id"], "mode": "live" if self.live else "simulated",
             "snapshot_sha256": self.report["input_sha256"]["snapshot"], "decision": asdict(self.decision),
             "rechecks": int(bool(state.get("recheck"))),
             "recheck_trigger": state.get("recheck_trigger"),

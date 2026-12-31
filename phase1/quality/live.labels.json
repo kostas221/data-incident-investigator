@@ -1,0 +1,12 @@
+{
+"S31":["join_only","complete",null,-200,0,true,true,{"S31c":"missing_key"}],
+"I42":["source_only","complete",-780,null,0,false,true,{}],
+"S57":["masked_growth","complete",1000,-1000,0,true,true,{"S57c":"missing_key","S57d":"missing_key"}],
+"I63":["triple_fanout","complete",-4500,9000,0,true,true,{"r/I63b":"fanout","s/I63b":"fanout","t/I63b":"fanout"}],
+"S18":["missing_control","partial",null,-900,0,false,false,{"S18c":"missing_key"}],
+"I27":["missing_control","partial",null,1850,-150,false,false,{"r/I27b":"fanout","s/I27b":"fanout"}],
+"S86":["offset_growth","complete",700,0,0,false,true,{"S86b":"amount_mismatch","S86c":"amount_mismatch"}],
+"I94":["latent_join","complete",null,null,0,false,true,{}],
+"S73":["source_only","complete",-2300,null,0,false,true,{}],
+"I15":["masked_decline","complete",-3300,3300,0,true,true,{"r/I15b":"fanout","s/I15b":"fanout"}]
+}

@@ -1,7 +1,6 @@
 """Offline remediation for two registered replay bases. Never writes to a checkout."""
 import argparse
 import json
-import re
 import shutil
 import tempfile
 from collections import Counter
@@ -18,7 +17,7 @@ import invoice_demo as invoice
 from artifacts import digest, lock_entries, portable_text
 from contract_attribution import analyze, select_sql
 from contracts import ContractError, ProjectSpec, json_object, relation
-from dii_v1_1_kit import verify_patch_is_join_only
+from dii_v1_1_kit import patch_join_on_ast, verify_patch_is_join_only
 from dii_v1_1_kit.ast_sql_guard import extract_joins
 from dii_v1_1_kit.dbt_sandbox import (
     build_duckdb_2_hardening_sql,
@@ -149,13 +148,8 @@ def propose(preset, spec, report, run):
                 "assumptions": [spec.eligible_rows, "Reviewed historical JOIN remains the intended policy"]}
 
 
-_ON_CLAUSE_RE = re.compile(
-    r"(?is)(\bon\s+)(.+?)(?=\s*(?:\b(?:where|group\s+by|having|order\s+by|limit|qualify|union|intersect|except)\b|--|/\*|;|$))"
-)
-
-
 def transform(original, reference, bindings, keys):
-    """Replace only the JOIN ON predicate while preserving all surrounding dbt source bytes."""
+    """Replace only the JOIN ON predicate via SQLGlot lexer spans while preserving surrounding dbt bytes."""
     sql = select_sql(original, bindings)
     tree = sqlglot.parse_one(sql, read="duckdb")
     joins = tree.args.get("joins", [])
@@ -163,14 +157,18 @@ def transform(original, reference, bindings, keys):
         raise ContractError("Manual review required for this JOIN")
     left = tree.args["from_"].this.alias_or_name
     right = joins[0].this.alias_or_name
-    predicate = exp.and_(*(exp.EQ(this=exp.column(k, table=left),
-                                  expression=exp.column(k, table=right)) for k in keys))
     text = original.decode("utf-8")
-    matches = list(_ON_CLAUSE_RE.finditer(text))
-    if len(matches) != 1:
-        raise ContractError("Unsupported source layout")
-    match = matches[0]
-    candidate = (text[: match.start(2)] + predicate.sql(dialect="duckdb") + text[match.end(2) :]).encode("utf-8")
+    try:
+        patched_text = patch_join_on_ast(
+            text,
+            key_pairs=[(k, k) for k in keys],
+            left_alias=left,
+            target_alias=right,
+            dialect="duckdb",
+        )
+    except ValueError as exc:
+        raise ContractError(f"Unsupported source layout: {exc}") from exc
+    candidate = patched_text.encode("utf-8")
     compiled = select_sql(candidate, bindings)
     ok, reason = verify_patch_is_join_only(original_sql=sql, patched_sql=compiled, allowed_join_columns=keys)
     if not ok or compiled != select_sql(reference, bindings):
@@ -193,7 +191,7 @@ def locked_replay(snapshot, spec, sql, reference):
         return expected
 
 
-def validate(project, snapshot, spec, report, preset, bundle, broken, patched, expected):
+def validate(project, snapshot, spec, report, preset, bundle, broken, patched, expected, emit=None):
     checks = []
     existing_tests = sorted(path.stem for path in (project / "tests").glob("*.sql"))
     if not existing_tests:
@@ -230,6 +228,9 @@ def validate(project, snapshot, spec, report, preset, bundle, broken, patched, e
         checks.append({"stage": ("reintroduced" if checks else "red") if red else "green",
                            "cents": total[0][0], "status": result["status"], "dbt_version": result["dbt_version"]})
 
+        if emit:
+            emit("sandbox_check", **checks[-1])
+
     results = verify_bundle_in_dbt(bundle, spec, dbt_project_dir=project, snapshot_path=snapshot,
                                    broken_model_sql_path=broken, fixed_model_sql_path=patched,
                                    inspect_variant=inspect)
@@ -239,24 +240,89 @@ def validate(project, snapshot, spec, report, preset, bundle, broken, patched, e
                 full_rows_verified=sum(expected.values()))
 
 
-def remediate(preset):
+_HYBRID_REASONS = {
+    "missing_key": "missing",
+    "amount_mismatch": "amount",
+    "fanout": "fanout",
+    "business_date_shifted_or_null": "date",
+}
+
+
+def _format_hybrid_key(parts):
+    if (
+        parts
+        and all(
+            isinstance(k, str) and k and "/" not in k and not k.startswith("[")
+            for k in parts
+        )
+    ):
+        return "/".join(parts)
+    return json.dumps(list(parts), separators=(",", ":"), ensure_ascii=False)
+
+
+def verified_hybrid(run, evidence):
+    """Match the signed-off diagnosis to the complete key set before proposing a JOIN."""
+    h = run.get("hybrid", {})
+    calc = h.get("calculation", {})
+    impact = sum(e["cents"] for e in run["accepted_effects"] if e["kind"] == "pipeline_version_effect")
+    source = sum(e["cents"] for e in run["accepted_effects"] if e["kind"] == "source_change")
+    if any(row["reason"] not in _HYBRID_REASONS for row in evidence["row_diff"]):
+        return False
+    expected = Counter((_format_hybrid_key(row["key"]), _HYBRID_REASONS[row["reason"]]) for row in evidence["row_diff"])
+    changes = Counter((c["key"], c["reason"]) for c in h.get("changes", []))
+    # Only unversioned legacy service reports used the scratch folder name "case".
+    # Versioned reports (schema_version >= 2) must match the exact case_id.
+    case_matches = (
+        (h.get("case") == run["case_id"] or (h.get("schema_version") is None and h.get("case") == "case"))
+        and run["case_id"] == evidence["case_id"]
+    )
+    return (h.get("verified") is True and h.get("verdict") == "complete" and not h.get("issues")
+            and case_matches and h.get("snapshot") == run["snapshot_sha256"] == evidence["input_sha256"]["snapshot"]
+            and calc.get("impact_cents") == impact and calc.get("source_cents") == source
+            and calc.get("residual_cents") == 0 and calc.get("control_status") == "verified"
+            and changes == expected and bool(expected))
+
+
+def remediate(preset, *, parent=None, emit=None):
     with tempfile.TemporaryDirectory(prefix="dii_fix_") as folder:
         root = Path(folder)
         project, project_hash = stage(preset, root)
         spec, report, snapshot = prepare(preset, root, project)
-        run, _ = investigate(report, "rules")
-        decision = propose(preset, spec, report, run)
+        if parent is None:
+            run, _ = investigate(report, "rules")
+            evidence = report
+        else:
+            run, evidence = parent["report"], parent["evidence"]
+            # Rebuilt invoice DB files have fresh invocation IDs and physical hashes.
+            # Compare logical rows and reviewed inputs before using the original run.
+            if (parent["incident"]["preset"] != preset or parent["incident"]["project_version"] != project_hash
+                    or any(fingerprint(evidence[k]) != fingerprint(report[k]) for k in (
+                        "case_id", "logical_snapshot_sha256", "matrix_cents", "row_diff", "effects",
+                        "source_control_cents", "publication_mode", "observed_delta_cents"))
+                    or any(evidence["input_sha256"][k] != report["input_sha256"][k]
+                           for k in ("project","metric_sql","before_sql","after_sql"))
+                    or (parent["options"].get("mode") == "hybrid" and not verified_hybrid(run,evidence))):
+                raise ContractError("Investigation and sandbox evidence differ")
+        decision = propose(preset, spec, evidence, run)
         if not decision:
             return {"validation_state": "manual_review", "run_id": run["run_id"]}
+        if emit:
+            emit("remediation_planned", change=decision["change"], cents=decision["predicted_change_cents"])
         broken, reference, patched = (root / name for name in ("after.sql", "before.sql", "candidate.sql"))
         bindings = {r.split(".")[1]: relation(r) for r in spec.model_inputs}
         data, sql = transform(broken.read_bytes(), reference.read_bytes(), bindings, decision["allowed_join_columns"])
         patched.write_bytes(data)
         expected = locked_replay(snapshot, spec, sql, select_sql(reference.read_bytes(), bindings))
+        if emit:
+            emit("sql_replayed", rows=sum(expected.values()))
         # The independent historical fixture supplies unit expectations before the candidate runs in dbt.
         bundle = build_minimal_unit_test_bundle(spec, snapshot, broken_model_sql_path=broken,
                                                fixed_model_sql_path=reference, test_name="assert_remediation_contract")
-        results = validate(project, snapshot, spec, report, preset, bundle, broken, patched, expected)
+        results = validate(project, snapshot, spec, report, preset, bundle, broken, patched, expected, emit=emit)
+        red, green, again = results["checks"]
+        if ([c["status"] for c in (red, green, again)] != ["fail","pass","fail"]
+                or red["cents"] != again["cents"] or green["cents"]-red["cents"] != decision["predicted_change_cents"]):
+            raise ContractError("Sandbox failed to confirm the predicted change")
         path = f"models/{bundle['target_model']}.sql"
         diff = "".join(unified_diff(broken.read_text().splitlines(True), patched.read_text().splitlines(True),
                                     fromfile="a/" + path, tofile="b/" + path))
@@ -271,6 +337,14 @@ def remediate(preset):
                         allowed_paths=[path, *tests], validation_state="awaiting_human_review",
                         red_green_results=results, row_diff=report["row_diff"], sql_diff=diff, tests=tests,
                         expires_at=(datetime.now(UTC) + timedelta(hours=24)).isoformat())
+        if parent is not None:
+            proposal["source"] = {
+                "run_id": parent["id"], "mode": run["mode"], "model": run.get("model"),
+                "report_hash": parent["report_hash"], "evidence_hash": parent["evidence_hash"],
+                "source_cents": sum(e["cents"] for e in run["accepted_effects"] if e["kind"]=="source_change"),
+                "snapshot_sha256": run["snapshot_sha256"],
+            }
+            proposal["sandbox_snapshot_sha256"] = report["input_sha256"]["snapshot"]
         return dict(proposal, id=fingerprint(proposal))
 
 

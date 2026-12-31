@@ -47,7 +47,8 @@ def load_snapshot(snapshot, fixture):
         """)
         db.executemany("insert into raw.invoice_extract values (?,?,?,?,?,?)", fixture["invoices"])
         db.executemany("insert into raw.payments values (?,?,?,?,?,?)", fixture["payments"])
-        db.executemany("insert into reconciliation.daily_invoice_control values (?,?,?,?)", fixture["control"])
+        if fixture["control"]:
+            db.executemany("insert into reconciliation.daily_invoice_control values (?,?,?,?)", fixture["control"])
 
 
 def capture_case(case_dir, fixture, target):

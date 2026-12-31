@@ -26,7 +26,11 @@ function App() {
     return () => window.removeEventListener("hashchange", move);
   }, []);
   const [page, id] = hash.slice(1).split("/");
-  const health = useLoad<{ backend: string; workers: number }>("/health");
+  const health = useLoad<{
+    backend: string;
+    workers: number;
+    hybrid_enabled: boolean;
+  }>("/health");
   const name =
     page === "run"
       ? "Investigation"
@@ -83,7 +87,10 @@ function App() {
           <ChevronRight size={14} />
           {name}
           <span className="mode">
-            <i /> Offline simulation
+            <i />{" "}
+            {health.value?.hybrid_enabled
+              ? "Live AI available"
+              : "Offline only"}
           </span>
         </header>
         <article>
@@ -92,7 +99,7 @@ function App() {
           ) : page === "history" ? (
             <HistoryTable full />
           ) : (
-            <Dashboard />
+            <Dashboard enabled={!!health.value?.hybrid_enabled} />
           )}
         </article>
       </main>

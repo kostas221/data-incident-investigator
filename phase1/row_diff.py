@@ -53,7 +53,11 @@ def _reason(key, expected, observed):
 
 def _contribution(rows, day):
     amounts = [value for row_day, value in rows if row_day == day]
-    if any(value is None for value in amounts) or any(row_day is None for row_day, _ in rows):
+    # A zero-cent row contributes zero on every possible day. Its invalid
+    # date still violates the contract and requires manual review.
+    if any(value is None for value in amounts) or any(
+        row_day is None and value != 0 for row_day, value in rows
+    ):
         return None
     return sum(amounts)
 

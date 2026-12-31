@@ -1,0 +1,102 @@
+{
+  "S02": {
+    "checks": [
+      {
+        "stage": "red",
+        "cents": 600,
+        "status": "fail",
+        "dbt_version": "2.0.13"
+      },
+      {
+        "stage": "green",
+        "cents": 1000,
+        "status": "pass",
+        "dbt_version": "2.0.13"
+      },
+      {
+        "stage": "reintroduced",
+        "cents": 600,
+        "status": "fail",
+        "dbt_version": "2.0.13"
+      }
+    ],
+    "rows": 3,
+    "snapshot_sha256": "31aa09f74ab109a8a3203f1ee76a976859aea885e80dd3b1afe89d2e186dfa95",
+    "patched_sql_sha256": "0be0b525367d263a0b338181bda677b567c119a9776b07477ca34b1856d901cb"
+  },
+  "S03": {
+    "checks": [
+      {
+        "stage": "red",
+        "cents": 500,
+        "status": "fail",
+        "dbt_version": "2.0.13"
+      },
+      {
+        "stage": "green",
+        "cents": 800,
+        "status": "pass",
+        "dbt_version": "2.0.13"
+      },
+      {
+        "stage": "reintroduced",
+        "cents": 500,
+        "status": "fail",
+        "dbt_version": "2.0.13"
+      }
+    ],
+    "rows": 4,
+    "snapshot_sha256": "91dd20f8aacf709c0f80f0455fb3315b5273b871ce209401b474b3b47deb4b82",
+    "patched_sql_sha256": "0be0b525367d263a0b338181bda677b567c119a9776b07477ca34b1856d901cb"
+  },
+  "I02": {
+    "checks": [
+      {
+        "stage": "red",
+        "cents": 2000,
+        "status": "fail",
+        "dbt_version": "2.0.13"
+      },
+      {
+        "stage": "green",
+        "cents": 1000,
+        "status": "pass",
+        "dbt_version": "2.0.13"
+      },
+      {
+        "stage": "reintroduced",
+        "cents": 2000,
+        "status": "fail",
+        "dbt_version": "2.0.13"
+      }
+    ],
+    "rows": 3,
+    "snapshot_sha256": "aefa9a4b4df79082c4809f609701b2b2386e4a1b2f8c9a50f75e5cd2c185422b",
+    "patched_sql_sha256": "1217a976fbc207d5382517cfb609ca8f0e4e425780e74b798a9926d595f916e5"
+  },
+  "I03": {
+    "checks": [
+      {
+        "stage": "red",
+        "cents": 1600,
+        "status": "fail",
+        "dbt_version": "2.0.13"
+      },
+      {
+        "stage": "green",
+        "cents": 800,
+        "status": "pass",
+        "dbt_version": "2.0.13"
+      },
+      {
+        "stage": "reintroduced",
+        "cents": 1600,
+        "status": "fail",
+        "dbt_version": "2.0.13"
+      }
+    ],
+    "rows": 3,
+    "snapshot_sha256": "099dbf1c9f8e5fe81fa4e4f10296133ea8f473148d42bd0b7b503088665675fd",
+    "patched_sql_sha256": "1217a976fbc207d5382517cfb609ca8f0e4e425780e74b798a9926d595f916e5"
+  }
+}

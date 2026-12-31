@@ -24,7 +24,7 @@ class InvestigationTest(unittest.TestCase):
         rules, _ = investigate(self.incident, "rules", provider=provider)
         self.assertEqual(rules["accepted_effects"], self.incident["effects"])
         simple = self.incident | {"effects": [{"kind": "source_change", "cents": -700_000}],
-                                  "observed_delta_cents": -700_000, "affected_keys_count": 0}
+                                  "observed_delta_cents": -700_000, "affected_keys_count": 0, "row_diff": []}
         automatic, _ = investigate(simple, provider=provider)
         self.assertEqual(automatic["decision"]["route"], "rules")
         self.assertEqual(automatic["calls"], [])

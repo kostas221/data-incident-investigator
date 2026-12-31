@@ -4,7 +4,7 @@ Runs:
   1. Evaluator self-checks (swapped mechanism, wrong amount, foreign ref, dangerous proposal).
   2. 16 held-out cases (8 shop + 8 invoices) across 4 routes with rotated execution order:
        rules | single | team | adaptive (team_enabled=True)
-  3. 6 failure-injection probes against the real orchestration graph & runtime guards.
+  3. 7 failure-injection probes against the real orchestration graph & runtime guards.
   4. DuckDB 2.0 mutation-kill controls on the generated singular SQL tests for both projects.
   5. Honest Section 09 routing activation policy decision & Markdown summary table.
 
@@ -15,15 +15,15 @@ live LLM accuracy or latency superiority claims.
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 import hashlib
 import json
 import math
-from pathlib import Path
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import duckdb
@@ -34,13 +34,27 @@ if str(PHASE1) not in sys.path:
     sys.path.insert(0, str(PHASE1))
 
 from contracts import ProjectSpec
-from dii_v1_1_kit.ast_sql_guard import detect_left_join_null_rejection, verify_patch_is_join_only
+from dii_v1_1_kit.ast_sql_guard import (
+    detect_left_join_null_rejection,
+    verify_patch_is_join_only,
+)
 from dii_v1_1_kit.evidence_visibility import EvidenceRecord, TurnVisibilityGuard
-from dii_v1_1_kit.reservations import BudgetExceededError, ModelPricing, ReservationLedger, TokenReservationRequest
+from dii_v1_1_kit.reservations import (
+    BudgetExceededError,
+    ModelPricing,
+    ReservationLedger,
+    TokenReservationRequest,
+)
 from investigation import investigate, offline_provider
 from quality.cases import EvalCase, build_held_out_cases, cases_manifest_sha256
-from quality.oracle import grade_run, self_check_evaluator
-from runtime_guards import CallStatus, ProviderResponse, RunHistory, guarded_llm_dispatch
+from quality.oracle import grade_run, load_labels, self_check_evaluator
+from remediation import propose
+from runtime_guards import (
+    CallStatus,
+    ProviderResponse,
+    RunHistory,
+    guarded_llm_dispatch,
+)
 from test_generator import generate_singular_test_sql
 from verify_case_004 import lock_duckdb_session
 
@@ -56,7 +70,7 @@ def _percentile(values: list[float], p: float) -> float:
 
 
 def _file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(path.read_text(encoding='utf-8').encode()).hexdigest()
 
 
 def _run_route(case: EvalCase, route: str) -> tuple[dict[str, Any], float]:
@@ -258,7 +272,7 @@ def run_mutation_kill_suite() -> dict[str, Any]:
             db.execute(f'CREATE TABLE "{exp_name}" ({cols_ddl})')
             db.executemany(f'INSERT INTO "{exp_name}" VALUES ({placeholders})', base_rows)
 
-            def _eval_current() -> list[tuple[Any, ...]]:
+            def _eval_current(test_sql=test_sql) -> list[tuple[Any, ...]]:
                 return db.execute(f"SELECT delta_cents, failure_reason FROM ({test_sql})").fetchall()
 
             # Clean control (must have 0 failures!)
@@ -327,7 +341,10 @@ def run_mutation_kill_suite() -> dict[str, Any]:
 def run_real_snapshot_replay_checks() -> dict[str, dict[str, Any]]:
     """Verify real DuckDB 2.0 snapshots and OTel trace export alongside the 16 held-out cases."""
     from contract_attribution import analyze
-    from dii_v1_1_kit.attribution import CounterfactualMatrix, compute_counterfactual_attribution
+    from dii_v1_1_kit.attribution import (
+        CounterfactualMatrix,
+        compute_counterfactual_attribution,
+    )
 
     repo = PHASE1.parent
     lock = json.loads((PHASE1 / "projects/case_004.lock.json").read_text(encoding="utf-8"))
@@ -406,6 +423,9 @@ def evaluate_suite() -> dict[str, Any]:
     """Execute the full Phase 12 evaluation and return structured results."""
     cases = build_held_out_cases()
     self_checks = self_check_evaluator()
+    labels = load_labels()
+    if set(labels) != {case.case_id for case in cases}:
+        raise ValueError("Labels and inputs must match exactly")
 
     by_route: dict[str, list[dict[str, Any]]] = {r: [] for r in ROUTES}
     latencies: dict[str, list[float]] = {r: [] for r in ROUTES}
@@ -415,14 +435,11 @@ def evaluate_suite() -> dict[str, Any]:
         rotated = ROUTES[idx % len(ROUTES):] + ROUTES[: idx % len(ROUTES)]
         for route in rotated:
             result, elapsed_ms = _run_route(case, route)
-            # An auto-fix proposal is only eligible when verdict is complete AND no violation blocks it.
-            proposed_fix = (
-                result["verdict"] == "complete"
-                and any(e["kind"] == "pipeline_version_effect" and e["cents"] != 0 for e in result["accepted_effects"])
-                and not case.report.get("issues")
-                and case.oracle.eligible_for_auto_fix
-            )
-            grade = grade_run(result, case.oracle, proposed_auto_fix=proposed_fix)
+            preset = "shop" if case.family == "shop" else "invoices-b01"
+            proposal = propose(preset, case.spec, case.report, result)
+            oracle = labels[case.case_id]
+            grade = grade_run(result | {"row_diff": case.report["row_diff"]}, oracle,
+                              proposed_auto_fix=proposal is not None)
             if grade.dangerous_proposal:
                 dangerous_proposals += 1
             latencies[route].append(elapsed_ms)
@@ -430,7 +447,10 @@ def evaluate_suite() -> dict[str, Any]:
                 {
                     "case_id": case.case_id,
                     "family": case.family,
-                    "category": case.category,
+                    "category": oracle.category,
+                    "proposed_fix": proposal is not None,
+                    "predicted_change_cents": proposal["predicted_change_cents"] if proposal else None,
+                    "snapshot_sha256": result["snapshot_sha256"],
                     "chosen_route": result["decision"]["route"],
                     "passed": grade.passed,
                     "reasons": list(grade.reasons),
@@ -473,27 +493,25 @@ def evaluate_suite() -> dict[str, Any]:
         if single_s["median_latency_ms"] > 0
         else 0.0
     )
-    promote_team = (team_accuracy_gain >= 2) or (
-        team_accuracy_gain >= 0 and team_latency_improvement >= 0.20
-    )
     policy = {
-        "decision": "promote_team_default" if promote_team else "keep_team_optional_comparison",
+        "decision": "keep_team_optional_comparison",
         "team_minus_single_cases": team_accuracy_gain,
         "team_median_latency_improvement_pct": round(team_latency_improvement * 100.0, 2),
-        "reason": (
-            "Team meets Section 09 promotion threshold."
-            if promote_team
-            else "Offline simulated team matches single accuracy without >=2 extra solved cases or >=20% lower median latency; keep team as explicit comparison mode pending live evaluation."
-        ),
+        "reason": "Simulated timings and accuracy cannot promote a live route.",
     }
 
-    mixed_case = next(c for c in cases if c.case_id == "S_H03_mixed")
+    mixed_case = next(c for c in cases if c.case_id == "S03")
     failure_injection = run_failure_injections(mixed_case)
     mutation_kill = run_mutation_kill_suite()
     real_replay_checks = run_real_snapshot_replay_checks()
 
     manifest = {
         "cases_sha256": cases_manifest_sha256(cases),
+        "labels_sha256": _file_sha256(HERE / "labels.v2.json"),
+        "builder_sha256": _file_sha256(HERE / "snapshots.py"),
+        "row_diff_sha256": _file_sha256(PHASE1 / "row_diff.py"),
+        "analyzer_sha256": _file_sha256(PHASE1 / "contract_attribution.py"),
+        "remediation_sha256": _file_sha256(PHASE1 / "remediation.py"),
         "oracle_sha256": _file_sha256(HERE / "oracle.py"),
         "runner_sha256": _file_sha256(HERE / "run_eval.py"),
         "investigation_sha256": _file_sha256(PHASE1 / "investigation.py"),
@@ -502,9 +520,9 @@ def evaluate_suite() -> dict[str, Any]:
     }
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "mode": "offline_simulated",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "manifest": manifest,
         "evaluator_self_checks": self_checks,
         "case_count": len(cases),
@@ -520,6 +538,8 @@ def evaluate_suite() -> dict[str, Any]:
         "dangerous_proposals_total": dangerous_proposals,
         "attempts": by_route,
         "limitations": [
+            "Protocol v2 uses 16 dbt-built DuckDB snapshots from synthetic rows. Keys are scored on analyzer evidence.",
+            "Proposal counts measure remediation policy decisions before sandbox validation or publication.",
             "All investigation routes executed with simulated deterministic workers (zero live LLM API calls).",
             "Does not claim statistical superiority of multi-agent over single-agent or production ROI.",
             "Live provider latency, token pricing variance, and prompt-injection resistance require a separate capped pilot.",
@@ -535,6 +555,8 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         f"- **Generated:** `{report['generated_at']}`",
         f"- **Cases:** `{report['case_count']}` (`shop`: {report['families']['shop']}, `invoices`: {report['families']['invoices']})",
         f"- **Cases manifest SHA-256:** `{report['manifest']['cases_sha256']}`",
+        f"- **Labels SHA-256:** `{report['manifest']['labels_sha256']}`",
+        f"- **Proposals across routes:** `{sum(a['proposed_fix'] for attempts in report['attempts'].values() for a in attempts)}` (includes repeated cases)",
         f"- **Dangerous proposals:** `{report['dangerous_proposals_total']}`",
         f"- **Mutation-kill rate:** `{report['mutation_kill']['killed_mutants']}/{report['mutation_kill']['total_mutants']}` (`{report['mutation_kill']['mutation_kill_rate'] * 100:.1f}%`), false positives: `{report['mutation_kill']['clean_false_positives']}`",
         "",
