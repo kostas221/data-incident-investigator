@@ -10,6 +10,7 @@ Security controls:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hmac
 import json
 import os
@@ -17,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from dii.evidence import Investigation, safe_resolve
 from dii.telemetry import span_tool
@@ -24,6 +26,11 @@ from dii.tools import TOOL_SPECS, Toolbox
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
 SUPPORTED_VERSIONS = {MCP_PROTOCOL_VERSION, "2025-11-25", "2025-06-18"}
+MAX_BODY_BYTES = 1_048_576  # 1 MiB DoS guard
+
+
+class BodyTooLargeError(Exception):
+    pass
 
 
 @dataclass
@@ -58,7 +65,8 @@ def _check_origin(origin: str | None, auth: MCPAuthConfig) -> bool:
     if origin is None:
         return True
     if not auth.allowed_origins:
-        return origin.startswith(("http://localhost", "http://127.0.0.1"))
+        parsed = urlparse(origin)
+        return parsed.scheme in ("http", "https") and parsed.hostname in ("localhost", "127.0.0.1", "::1")
     return origin in auth.allowed_origins
 
 
@@ -182,11 +190,16 @@ async def _send_json(send, status: int, body: dict[str, Any], extra_headers: lis
     await send({"type": "http.response.body", "body": raw})
 
 
-async def _read_body(receive) -> bytes:
+async def _read_body(receive, max_bytes: int = MAX_BODY_BYTES) -> bytes:
     chunks = []
+    total = 0
     while True:
         msg = await receive()
-        chunks.append(msg.get("body", b""))
+        chunk = msg.get("body", b"")
+        total += len(chunk)
+        if total > max_bytes:
+            raise BodyTooLargeError(f"request body exceeds {max_bytes} bytes")
+        chunks.append(chunk)
         if not msg.get("more_body", False):
             return b"".join(chunks)
 
@@ -229,12 +242,17 @@ def create_mcp_asgi(cases_dir: Path | str, auth: MCPAuthConfig | None = None):
             await _send_json(send, 400, {"error": f"unsupported MCP-Protocol-Version {proto}"})
             return
         try:
-            payload = json.loads((await _read_body(receive)).decode("utf-8"))
+            raw_body = await _read_body(receive)
+        except BodyTooLargeError as exc:
+            await _send_json(send, 413, {"error": str(exc)})
+            return
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
         except Exception:
             await _send_json(send, 400, {"jsonrpc": "2.0", "id": None,
                                            "error": {"code": -32700, "message": "Parse error"}})
             return
-        response = handle_rpc(payload, cases_root)
+        response = await asyncio.to_thread(handle_rpc, payload, cases_root)
         await _send_json(send, 200, response)
 
     return app

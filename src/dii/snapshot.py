@@ -19,7 +19,8 @@ def open_readonly(db_path: Path | str) -> Iterator[duckdb.DuckDBPyConnection]:
     con = duckdb.connect(str(db_path), read_only=True)
     try:
         # DuckDB locks configuration per database instance, so nested read-only opens share the lock.
-        if not con.execute("select current_setting('lock_configuration')").fetchone()[0]:
+        locked_row = con.execute("select current_setting('lock_configuration')").fetchone()
+        if not (locked_row and locked_row[0]):
             con.execute("set TimeZone = 'UTC'")
             con.execute("set enable_external_access = false")
             con.execute("set lock_configuration = true")

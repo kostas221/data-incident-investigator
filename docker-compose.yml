@@ -1,0 +1,40 @@
+services:
+  dii-mcp:
+    build: .
+    image: data-incident-investigator:phase4
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      DII_MCP_TOKEN: ${DII_MCP_TOKEN:?set DII_MCP_TOKEN in your environment or .env}
+      DII_MCP_RESOURCE: ${DII_MCP_RESOURCE:-http://127.0.0.1:8000/mcp}
+      DII_CHECKPOINT_DB_URI: ${DII_CHECKPOINT_DB_URI:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dii}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-dii}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-dii}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  otel-collector:
+    profiles: ["otel"]
+    image: otel/opentelemetry-collector-contrib:latest
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+
+volumes:
+  pgdata:

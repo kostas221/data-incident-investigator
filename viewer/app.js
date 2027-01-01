@@ -85,6 +85,10 @@
         detail = `<strong>${esc(e.tool)}</strong> (${esc(e.status)}) — <code>${esc(JSON.stringify(e.input || {}))}</code>`;
       } else if (e.event === "submit" || e.event === "submitted") {
         detail = `<strong>submitted report</strong> (${esc(e.claims)} claim(s))`;
+      } else if (e.event === "timeout") {
+        detail = `<strong>timeout</strong> ${esc(e.finding_id || "")} (after ${esc(e.timeout_s)}s)`;
+      } else if (e.event === "worker_error") {
+        detail = `<strong>worker_error</strong> ${esc(e.finding_id || "")}<br/><span class="desc">${esc(e.detail || "")}</span>`;
       } else {
         detail = `<strong>${esc(e.event)}</strong>`;
       }

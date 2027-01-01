@@ -261,6 +261,8 @@ def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot
     verdicts: list[Verdict] = []
     accepted_keys: set[tuple[str, str]] = set()
     sql_change_stages: set[str] = set()
+    dup_positive_stages: set[str] = set()
+    sql_positive_stages: set[str] = set()
 
     for raw_claim in report.claims:
         claim = replace(raw_claim, evidence_ids=list(raw_claim.evidence_ids),
@@ -289,7 +291,16 @@ def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot
                 if claim.claim_type in _SQL_CHANGE_TYPES:
                     _need(claim.stage not in sql_change_stages,
                           f"double count: stage {claim.stage} already has an accepted SQL change claim")
+                    _need(not (claim.amount_cents is not None and claim.amount_cents > 0
+                               and claim.stage in dup_positive_stages),
+                          f"double count: positive {claim.claim_type} on {claim.stage} may overlap with join_duplication")
                     sql_change_stages.add(claim.stage)
+                    if claim.amount_cents is not None and claim.amount_cents > 0:
+                        sql_positive_stages.add(claim.stage)
+                elif claim.claim_type == "join_duplication" and claim.amount_cents is not None and claim.amount_cents > 0:
+                    _need(claim.stage not in sql_positive_stages,
+                          f"double count: join_duplication on {claim.stage} may overlap with positive SQL change")
+                    dup_positive_stages.add(claim.stage)
                 accepted_keys.add(key)
             verdicts.append(Verdict(claim, True, [], proof))
         except _Reject as e:

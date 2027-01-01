@@ -107,7 +107,7 @@ class AnthropicFormat:
     def add_tool_results(self, results: list[ToolResult]) -> None:
         blocks = []
         for r in results:
-            block = {"type": "tool_result", "tool_use_id": r.id, "content": r.content}
+            block: dict[str, object] = {"type": "tool_result", "tool_use_id": r.id, "content": r.content}
             if r.is_error:
                 block["is_error"] = True
             blocks.append(block)
