@@ -21,12 +21,21 @@ def investigate(inv: Investigation) -> Report:
     obs = src["observation"]
     claims: list[Claim] = []
 
+    stg = tb.inspect_staging()
+    stg_effect = 0
+    if stg["status"] == "ok":
+        s_obs = stg["observation"]
+        stg_effect = s_obs[cur]["effect_cents"] - s_obs[base]["effect_cents"]
+        if stg_effect:
+            claims.append(Claim("staging_change", "stg_orders", stg_effect, stg["evidence_ids"]))
+
     if src["status"] == "ok":
         control = {p: obs[p]["control_cents"] for p in (base, cur)}
         gap = {p: obs[p]["gap_cents"] for p in (base, cur)}
         if control[cur] != control[base]:
             claims.append(Claim("source_change", "source", control[cur] - control[base], src_ids))
-        if gap[cur] != gap[base]:
+        raw_load_gap = -(gap[cur] - gap[base]) - stg_effect
+        if raw_load_gap and not stg_effect:
             claims.append(Claim("load_loss", "loaded", -(gap[cur] - gap[base]), src_ids))
     elif src["status"] == "no_data":
         loaded = {p: obs[p]["loaded_cents"] for p in (base, cur)}
@@ -39,8 +48,10 @@ def investigate(inv: Investigation) -> Report:
 
     from dii.evidence import JOINS
 
+    join_cache: dict[str, dict] = {}
     for model in JOINS:  # fan-out needs no deployment: it can come from the data (a dimension row twice)
         joins = tb.inspect_join(model)
+        join_cache[model] = joins
         if joins["status"] == "ok":
             o = joins["observation"]
             dup = o[cur]["duplicated_cents"] - o[base]["duplicated_cents"]
@@ -48,10 +59,18 @@ def investigate(inv: Investigation) -> Report:
                 claims.append(Claim("join_duplication", model, dup, joins["evidence_ids"]))
 
     for model in inv.deployed_models:
+        if model == "stg_orders" and stg_effect:
+            continue
         tb.get_lineage_and_runs(model)
         diff = tb.get_model_diff(model)
         versions = tb.compare_model_versions(model)
         if versions["status"] != "ok":
+            joins = join_cache.get(model)
+            if joins and joins["status"] == "ok":
+                o = joins["observation"]
+                dropped = -(o[cur]["dropped_cents"] - o[base]["dropped_cents"])
+                if dropped:
+                    claims.append(Claim("pipeline_join_change", model, dropped, joins["evidence_ids"]))
             continue
         v = versions["observation"]
         effect = v[cur]["effect_cents"] - v[base]["effect_cents"]

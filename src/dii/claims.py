@@ -14,8 +14,12 @@ from dataclasses import asdict, dataclass, field, replace
 
 from dii.evidence import Evidence
 
-EXPLAINING = {"source_change", "load_loss", "pipeline_change", "pipeline_join_change", "join_duplication"}
+EXPLAINING = {
+    "source_change", "load_loss", "staging_change",
+    "pipeline_change", "pipeline_join_change", "join_duplication",
+}
 CLAIM_TYPES = EXPLAINING | {"insufficient_evidence"}
+_SQL_CHANGE_TYPES = {"pipeline_change", "pipeline_join_change"}
 
 
 @dataclass
@@ -142,6 +146,15 @@ def _load_loss(claim: Claim, evs: list[Evidence], r: Report) -> str:
     return "source_load_gap"
 
 
+def _staging_change(claim: Claim, evs: list[Evidence], r: Report) -> str:
+    _need(claim.stage == "stg_orders", "staging_change must be on stage 'stg_orders'")
+    sr = _per_period(evs, r, "staging_reconciliation", "stg_orders")
+    effect = sr[r.periods["current"]].result["effect_cents"] - sr[r.periods["baseline"]].result["effect_cents"]
+    _need(effect != 0, "raw.orders and main.stg_orders agree in both periods")
+    _amount(claim, effect, "staging effect(current) - staging effect(baseline)")
+    return "raw_vs_staging_reconciliation"
+
+
 def _version_effect(claim: Claim, evs: list[Evidence], r: Report) -> int:
     vc = _per_period(evs, r, "version_comparison", claim.stage)
     effect = vc[r.periods["current"]].result["effect_cents"] - vc[r.periods["baseline"]].result["effect_cents"]
@@ -200,18 +213,25 @@ def _join_duplication(claim: Claim, evs: list[Evidence], r: Report) -> str:
 def _insufficient(claim: Claim, evs: list[Evidence], r: Report) -> str:
     _need(bool(claim.missing_observation), "insufficient_evidence must name the missing observation")
     _need(len(claim.compatible_explanations) >= 2, "must list the explanations that remain compatible")
-    _need(claim.stage == "loaded", "insufficient_evidence (v0) describes the change at stage 'loaded'")
-    st = _per_period(evs, r, "source_totals", "source", allow_no_data=True)
-    _need(any(e.status == "no_data" and claim.missing_observation in e.missing for e in st.values()),
-          "the named observation is not actually missing")
-    loaded = {p: e.result["loaded_cents"] for p, e in st.items()}
-    _amount(claim, loaded[r.periods["current"]] - loaded[r.periods["baseline"]], "loaded(current) - loaded(baseline)")
+    if claim.stage == "loaded":
+        st = _per_period(evs, r, "source_totals", "source", allow_no_data=True)
+        _need(any(e.status == "no_data" and claim.missing_observation in e.missing for e in st.values()),
+              "the named observation is not actually missing")
+        loaded = {p: e.result["loaded_cents"] for p, e in st.items()}
+        _amount(claim, loaded[r.periods["current"]] - loaded[r.periods["baseline"]], "loaded(current) - loaded(baseline)")
+        return "named_missing_observation"
+    missing_evs = [e for e in evs if e.status == "no_data" and claim.missing_observation in e.missing]
+    _need(bool(missing_evs), "the named observation is not actually missing")
+    _need(all(e.stage in (claim.stage, "all") for e in missing_evs),
+          f"missing evidence does not belong to stage {claim.stage}")
+    _amount(claim, claim.amount_cents if claim.amount_cents is not None else 0, "unexplained missing observation")
     return "named_missing_observation"
 
 
 RULES = {
     "source_change": _source_change,
     "load_loss": _load_loss,
+    "staging_change": _staging_change,
     "pipeline_change": _pipeline_change,
     "pipeline_join_change": _pipeline_join_change,
     "join_duplication": _join_duplication,
@@ -239,7 +259,8 @@ def _check_binding(report: Report, case: dict, snapshot_sha256: str) -> list[str
 def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot_sha256: str) -> Evaluation:
     report_errors = _check_binding(report, case, snapshot_sha256)
     verdicts: list[Verdict] = []
-    explained_stages: set[str] = set()
+    accepted_keys: set[tuple[str, str]] = set()
+    sql_change_stages: set[str] = set()
 
     for raw_claim in report.claims:
         claim = replace(raw_claim, evidence_ids=list(raw_claim.evidence_ids),
@@ -262,9 +283,14 @@ def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot
                 _need(claim.amount_cents != 0,
                       f"{claim.claim_type} on {claim.stage} explains 0: a ruled-out cause is not a claim "
                       "(mention it in the notes)")
-                _need(claim.stage not in explained_stages,
-                      f"double count: stage {claim.stage} is already explained by another accepted claim")
-                explained_stages.add(claim.stage)
+                key = (claim.claim_type, claim.stage)
+                _need(key not in accepted_keys,
+                      f"double count: {claim.claim_type} on stage {claim.stage} is already accepted")
+                if claim.claim_type in _SQL_CHANGE_TYPES:
+                    _need(claim.stage not in sql_change_stages,
+                          f"double count: stage {claim.stage} already has an accepted SQL change claim")
+                    sql_change_stages.add(claim.stage)
+                accepted_keys.add(key)
             verdicts.append(Verdict(claim, True, [], proof))
         except _Reject as e:
             verdicts.append(Verdict(replace(raw_claim, evidence_ids=list(raw_claim.evidence_ids),
@@ -304,6 +330,7 @@ TEMPLATES = {
     "source_change": "{amount} ήδη στην πηγή, επιβεβαιωμένο από ανεξάρτητο σύνολο ελέγχου. "
                      "Ο εμπορικός λόγος είναι ξεχωριστό ερώτημα.",
     "load_loss": "{amount} χάθηκαν στη φόρτωση (πηγή != φορτωμένα).",
+    "staging_change": "{amount} από σφάλμα μετασχηματισμού στο {stage} (raw.orders != stg_orders).",
     "join_duplication": "{amount} από εγγραφές που διπλασίασε το JOIN στο {stage} (pipeline).",
 }
 

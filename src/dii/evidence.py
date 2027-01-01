@@ -32,7 +32,10 @@ STAGES = {
     "int_orders_with_store": ("main.int_orders_with_store", "net_cents"),
     "fct_daily_revenue": ("main.fct_daily_revenue", "net_revenue_cents"),
 }
-MODEL_MEASURES = {name: measure for name, (_, measure) in STAGES.items() if name != "loaded"}
+MODEL_MEASURES = {
+    "stg_orders": "net_cents",
+    **{name: measure for name, (_, measure) in STAGES.items() if name != "loaded"},
+}
 
 # Join inspection is defined per model: what it reads, what it looks up, which candidate keys exist.
 JOINS = {
@@ -180,6 +183,31 @@ def _join_only_diff(before_lines: list[str], after_lines: list[str], changed: li
     return True
 
 
+def _join_only_ast(before: str, after: str) -> bool | None:
+    """AST-based check via sqlglot: True iff only JOIN type/condition changed (None if unparseable)."""
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        b_sql = render_model_sql(before) if ("{{" in before or "{%" in before) else before
+        a_sql = render_model_sql(after) if ("{{" in after or "{%" in after) else after
+        b_ast = sqlglot.parse_one(b_sql, read="duckdb")
+        a_ast = sqlglot.parse_one(a_sql, read="duckdb")
+    except Exception:
+        return None
+    if b_ast == a_ast:
+        return False
+
+    def strip_joins(tree):
+        copy = tree.copy()
+        for join in copy.find_all(exp.Join):
+            for key in ("on", "using", "side", "kind"):
+                join.set(key, None)
+        return copy
+
+    return strip_joins(b_ast) == strip_joins(a_ast)
+
+
 def sql_diff(before: str, after: str) -> dict:
     """Changed lines between two model versions, and whether only join conditions changed."""
     before_lines = _normalize_sql_lines(before)
@@ -188,7 +216,8 @@ def sql_diff(before: str, after: str) -> dict:
         d for d in difflib.ndiff(before_lines, after_lines)
         if d[:2] in ("- ", "+ ")
     ]
-    join_only = _join_only_diff(before_lines, after_lines, changed)
+    ast_result = _join_only_ast(before, after)
+    join_only = ast_result if ast_result is not None else _join_only_diff(before_lines, after_lines, changed)
     unified = "".join(difflib.unified_diff(
         before.splitlines(keepends=True), after.splitlines(keepends=True), "before", "after"))
     return {"changed_lines": changed, "join_only": join_only, "unified_diff": unified}
@@ -301,6 +330,29 @@ class Investigation:
             if all(v["rows"] == 0 for v in stages.values()):
                 raise NoData(f"rows for business_date {period}", {"stages": stages})
             ev.result = {"stages": stages}
+
+        return self._record(ev, fill)
+
+    def staging_reconciliation(self, period: str) -> Evidence:
+        """Compare raw.orders (under the authoritative metric definition) against main.stg_orders."""
+        ev = self._new("staging_reconciliation", "stg_orders", period, {})
+
+        def fill(ev: Evidence) -> None:
+            day = date.fromisoformat(period)
+            raw_cents, raw_rows = self._q(
+                ev,
+                "select coalesce(sum(gross_cents - refund_cents), 0), count(*) from raw.orders"
+                " where status = 'completed' and cast(timezone('Europe/Athens', ordered_at) as date) = ?",
+                [day],
+            )[0]
+            stg = self._sum_rows(ev, "main.stg_orders", "net_cents", day)
+            if raw_rows == 0 and stg["rows"] == 0:
+                raise NoData(f"rows for business_date {period} in raw.orders/stg_orders")
+            ev.result = {
+                "raw_cents": raw_cents, "raw_rows": raw_rows,
+                "stg_cents": stg["cents"], "stg_rows": stg["rows"],
+                "effect_cents": stg["cents"] - raw_cents,
+            }
 
         return self._record(ev, fill)
 

@@ -39,8 +39,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 WORKERS = {
     "data": {
-        "role": "the data worker: you investigate amounts, records, completeness and joins",
-        "tools": ["compare_metric", "check_source_totals", "inspect_join"],
+        "role": "the data worker: you investigate amounts, records, completeness, staging reconciliation and joins",
+        "tools": ["compare_metric", "check_source_totals", "inspect_staging", "inspect_join"],
     },
     "pipeline": {
         "role": "the pipeline worker: you investigate dependencies, dbt runs and SQL changes",
@@ -67,9 +67,10 @@ REPORT_FINDING_TOOL = {
 
 ASSIGN_TOOL = {
     "name": "assign_tasks",
-    "description": "Give one or two workers a specific question. Their findings come back as the result of "
-                   "this call. The first call starts round 1. You may call it once more, for one recheck round, "
-                   "only if a finding justifies it: then name that finding in triggered_by.",
+    "description": "Give one or two workers a specific question in ONE call (put both workers in `tasks` "
+                   "when dispatching in parallel; do not emit two assign_tasks calls in one turn). Their findings "
+                   "come back as the result of this call. The first call starts round 1. You may call it once more, "
+                   "for one recheck round, only if a finding justifies it: then name that finding in triggered_by.",
     "input_schema": {
         "type": "object",
         "required": ["tasks", "reason"],
@@ -121,8 +122,9 @@ def orchestrator_system(mode: str) -> str:
                         for w in WORKERS)
     if mode == "dynamic":
         process = (
-            "You do not query data yourself. Call assign_tasks with a specific question for one or two "
-            "workers; their findings (finding, evidence_ids with summaries, open question) come back as the "
+            "You do not query data yourself. Call assign_tasks ONCE per round (put both workers inside the "
+            "`tasks` array when dispatching in parallel — never issue two assign_tasks calls in one turn). "
+            "Their findings (finding, evidence_ids with summaries, open question) come back as the "
             "result. Then either submit the report, or, only if a finding leaves a specific question that "
             "decides the report, request ONE recheck round with assign_tasks, naming the finding(s) that "
             "justify it in triggered_by. Stop as soon as the evidence is sufficient; a recheck costs time "
