@@ -15,10 +15,14 @@ SOURCE_SCHEMAS = {"shop": "raw"}
 
 @contextmanager
 def open_readonly(db_path: Path | str) -> Iterator[duckdb.DuckDBPyConnection]:
-    """Open a snapshot read-only. Investigators can never mutate the evidence."""
+    """Open a snapshot read-only with external access disabled. Investigators can never mutate or escape."""
     con = duckdb.connect(str(db_path), read_only=True)
     try:
-        con.execute("set TimeZone = 'UTC'")
+        # DuckDB locks configuration per database instance, so nested read-only opens share the lock.
+        if not con.execute("select current_setting('lock_configuration')").fetchone()[0]:
+            con.execute("set TimeZone = 'UTC'")
+            con.execute("set enable_external_access = false")
+            con.execute("set lock_configuration = true")
         yield con
     finally:
         con.close()

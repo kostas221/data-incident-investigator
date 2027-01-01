@@ -5,7 +5,7 @@
     uv run dii-agent cases/case_001 --replay runs/case_001/single_agent/<run>/transcript.json
 
 Keys come from the environment (OPENAI_API_KEY or ANTHROPIC_API_KEY) or from a .env file: --env-file,
-else the first of ./.env, <repo>/.env, <repo>/../.env. Variables already set are not overridden,
+else the first of ./.env or <repo>/.env. Variables already set are not overridden,
 and values are never printed. Prices are USD per million
 tokens; without them the dollar limit cannot be enforced, so a live run refuses to start.
 
@@ -35,7 +35,7 @@ REPO = Path(__file__).resolve().parents[3]
 
 def load_env_file(explicit: Path | None = None) -> Path | None:
     """Minimal .env reader: KEY=value lines, optional `export`, optional quotes, # comments."""
-    candidates = [explicit] if explicit else [Path.cwd() / ".env", REPO / ".env", REPO.parent / ".env"]
+    candidates = [explicit] if explicit else [Path.cwd() / ".env", REPO / ".env"]
     for path in candidates:
         if path is None or not path.is_file():
             continue

@@ -29,7 +29,7 @@ from typing import Annotated, Any
 from typing_extensions import TypedDict
 
 from dii.agents.llm import FORMATS, Budget, BudgetExhausted, ToolResult
-from dii.agents.single import CONTRACT, SUBMIT_TOOL, _describe_error, _parse_claims
+from dii.agents.single import CONTRACT, SUBMIT_TOOL, _describe_error, _parse_claims, _validate_evidence_ids
 from dii.checks import summarize
 from dii.claims import Claim, Report
 from dii.evidence import STAGES, Investigation
@@ -204,6 +204,7 @@ class _Team:
         self.orch_nudged = False
         self.pending_assign: str | None = None  # tool call id whose result will carry the findings
         self.deferred: list[ToolResult] = []  # other results from that same turn
+        self._active_findings: dict[str, dict] = {}  # partial findings preserved on timeout/error
 
     # -- trace ----------------------------------------------------------------------------------------
 
@@ -227,6 +228,7 @@ class _Team:
                    "worker": worker, "round": task["round"], "question": task["question"], "status": "no_report",
                    "finding": None, "evidence_ids": [], "unknown_evidence_ids": [], "open_question": None,
                    "tool_calls": [], "turns": 0}
+        self._active_findings[task["task_id"]] = finding
         nudged = False
         while finding["turns"] < self.max_worker_turns:
             try:
@@ -240,10 +242,10 @@ class _Team:
                 return finding
             turn = chat.parse(raw)
             finding["turns"] += 1
-            self.budget.usage.add(turn)
+            self.budget.record(turn)
             record = {"task_id": task["task_id"], "response": raw, "tool_results": []}
             self.run.transcripts[worker].append(record)
-            if turn.stop in ("refusal", "max_tokens"):
+            if turn.stop in ("refusal", "max_tokens", "api_error"):
                 finding["status"], finding["detail"] = turn.stop, turn.stop_detail
                 return finding
             chat.add_assistant(raw)
@@ -271,12 +273,15 @@ class _Team:
                     results.append(ToolResult(tc.id, "Finding received."))
                 elif tc.name in allowed:
                     try:
-                        out = self.toolbox.call(tc.name, tc.input)
+                        out = await asyncio.to_thread(self.toolbox.call, tc.name, tc.input)
                     except TypeError as e:
                         results.append(ToolResult(tc.id, f"Invalid arguments for {tc.name}: {e}", True))
                         continue
                     finding["tool_calls"].append({"tool": tc.name, "input": tc.input, "status": out["status"],
                                                   "evidence_ids": out["evidence_ids"]})
+                    for eid in out["evidence_ids"]:
+                        if eid in self.inv.evidence and eid not in finding["evidence_ids"]:
+                            finding["evidence_ids"].append(eid)
                     results.append(ToolResult(tc.id, json.dumps(out, ensure_ascii=False, default=str),
                                               out["status"] == "error"))
                 else:
@@ -292,28 +297,39 @@ class _Team:
         async def node(state: TeamState) -> dict:
             out = {"findings": [], "trace": []}
             for task in [t for t in state.get("tasks", []) if t["worker"] == worker]:
-                f = await self.run_worker(worker, task)
+                try:
+                    f = await asyncio.wait_for(self.run_worker(worker, task), timeout=self.worker_timeout_s)
+                except asyncio.TimeoutError:
+                    partial = self._active_findings.get(task["task_id"], {})
+                    f = {"finding_id": task["task_id"].replace("T", "F", 1), "task_id": task["task_id"],
+                         "worker": worker, "round": task["round"], "question": task["question"], "status": "timeout",
+                         "detail": f"no answer within {self.worker_timeout_s}s", "finding": None,
+                         "evidence_ids": list(partial.get("evidence_ids", [])),
+                         "unknown_evidence_ids": [], "open_question": None,
+                         "tool_calls": list(partial.get("tool_calls", [])), "turns": partial.get("turns")}
+                    out["findings"].append(f)
+                    out["trace"].append(self.event(task["round"], worker, "timeout", finding_id=f["finding_id"],
+                                                   timeout_s=self.worker_timeout_s))
+                    continue
+                except Exception as exc:
+                    partial = self._active_findings.get(task["task_id"], {})
+                    f = {"finding_id": task["task_id"].replace("T", "F", 1), "task_id": task["task_id"],
+                         "worker": worker, "round": task["round"], "question": task["question"],
+                         "status": "worker_error", "detail": _describe_error(exc), "finding": None,
+                         "evidence_ids": list(partial.get("evidence_ids", [])),
+                         "unknown_evidence_ids": [], "open_question": None,
+                         "tool_calls": list(partial.get("tool_calls", [])), "turns": partial.get("turns")}
+                    out["findings"].append(f)
+                    out["trace"].append(self.event(task["round"], worker, "worker_error", finding_id=f["finding_id"],
+                                                   detail=f["detail"]))
+                    continue
                 out["findings"].append(f)
                 out["trace"].append(self.event(task["round"], worker, "finding", finding_id=f["finding_id"],
                                                status=f["status"], evidence_ids=f["evidence_ids"],
                                                open_question=f["open_question"]))
             return out
 
-        def on_timeout(state: TeamState) -> dict:
-            # LangGraph calls this when the node exceeds its timeout (or raises). Earlier findings stay.
-            out = {"findings": [], "trace": []}
-            for task in [t for t in state.get("tasks", []) if t["worker"] == worker]:
-                f = {"finding_id": task["task_id"].replace("T", "F", 1), "task_id": task["task_id"],
-                     "worker": worker, "round": task["round"], "question": task["question"], "status": "timeout",
-                     "detail": f"no answer within {self.worker_timeout_s}s", "finding": None,
-                     "evidence_ids": [], "unknown_evidence_ids": [], "open_question": None,
-                     "tool_calls": [], "turns": None}
-                out["findings"].append(f)
-                out["trace"].append(self.event(task["round"], worker, "timeout", finding_id=f["finding_id"],
-                                               timeout_s=self.worker_timeout_s))
-            return out
-
-        return node, on_timeout
+        return node, None
 
     # -- orchestrator ---------------------------------------------------------------------------------
 
@@ -392,10 +408,10 @@ class _Team:
                 return finish("api_error", _describe_error(e))
             turn = self.orch.parse(raw)
             self.orch_turns += 1
-            self.budget.usage.add(turn)
+            self.budget.record(turn)
             record = {"round": round_, "response": raw, "tool_results": []}
             self.run.transcripts["orchestrator"].append(record)
-            if turn.stop in ("refusal", "max_tokens"):
+            if turn.stop in ("refusal", "max_tokens", "api_error"):
                 return finish(turn.stop, turn.stop_detail)
             self.orch.add_assistant(raw)
             if not turn.tool_calls:
@@ -414,6 +430,7 @@ class _Team:
                 elif tc.name == SUBMIT_TOOL["name"] and not submitted:
                     try:
                         self.claims = _parse_claims(tc.input)
+                        _validate_evidence_ids(self.claims, set(self.inv.evidence))
                     except ValueError as e:
                         results.append(ToolResult(tc.id, f"Invalid report: {e}. Fix it and call submit_report again.",
                                                   True))
@@ -458,8 +475,8 @@ class _Team:
         g = StateGraph(TeamState)
         g.add_node("orchestrate", self.orchestrate)
         for worker in WORKERS:
-            node, on_timeout = self.worker_node(worker)
-            g.add_node(f"{worker}_worker", node, timeout=self.worker_timeout_s, error_handler=on_timeout)
+            node, _ = self.worker_node(worker)
+            g.add_node(f"{worker}_worker", node)
             g.add_edge(f"{worker}_worker", "orchestrate")
         g.add_edge(START, "orchestrate")
 
@@ -472,12 +489,14 @@ class _Team:
         return g.compile()
 
 
-def run_team(inv: Investigation, llms: dict, budget: Budget, mode: str = "dynamic", worker_timeout_s: float = 180,
-             max_orchestrator_turns: int = 8, max_worker_turns: int = 10) -> tuple[Report, TeamRun]:
-    """llms: {"orchestrator": llm, "data": llm, "pipeline": llm} (they may be the same live client)."""
+async def arun_team(inv: Investigation, llms: dict, budget: Budget, mode: str = "dynamic",
+                    worker_timeout_s: float = 180, max_orchestrator_turns: int = 8,
+                    max_worker_turns: int = 10) -> tuple[Report, TeamRun]:
+    """Async entrypoint for FastAPI / async hosts. llms: {"orchestrator": llm, "data": llm, "pipeline": llm}."""
     team = _Team(inv, llms, budget, mode, worker_timeout_s, max_orchestrator_turns, max_worker_turns)
-    state: dict[str, Any] = asyncio.run(team.graph().ainvoke({"round": 0, "tasks": [], "findings": [], "trace": []},
-                                                             {"recursion_limit": 20}))
+    state: dict[str, Any] = await team.graph().ainvoke(
+        {"round": 0, "tasks": [], "findings": [], "trace": []}, {"recursion_limit": 20}
+    )
     run = team.run
     run.rounds = state.get("round", 0)
     run.findings = state.get("findings", [])
@@ -491,3 +510,9 @@ def run_team(inv: Investigation, llms: dict, budget: Budget, mode: str = "dynami
         delta_cents=alert["delta_cents"], claims=team.claims,
     )
     return report, run
+
+
+def run_team(inv: Investigation, llms: dict, budget: Budget, mode: str = "dynamic", worker_timeout_s: float = 180,
+             max_orchestrator_turns: int = 8, max_worker_turns: int = 10) -> tuple[Report, TeamRun]:
+    """llms: {"orchestrator": llm, "data": llm, "pipeline": llm} (they may be the same live client)."""
+    return asyncio.run(arun_team(inv, llms, budget, mode, worker_timeout_s, max_orchestrator_turns, max_worker_turns))

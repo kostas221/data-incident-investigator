@@ -15,7 +15,7 @@ import json
 import sys
 from pathlib import Path
 
-from dii.evidence import Evidence, decode_param, sha256_file, to_jsonable
+from dii.evidence import Evidence, decode_param, safe_resolve, sha256_file, to_jsonable
 from dii.snapshot import open_readonly
 
 
@@ -33,11 +33,11 @@ def replay(ev: Evidence, case_dir: Path) -> list[str]:
     """Returns a list of mismatches; empty means fully reproduced."""
     problems = []
     case = json.loads((case_dir / "case.json").read_text(encoding="utf-8"))
-    snapshot = case_dir / case["snapshot"]
+    snapshot = safe_resolve(case_dir, case["snapshot"])
     if sha256_file(snapshot) != ev.snapshot_sha256:
         return [f"snapshot {snapshot} does not have sha256 {ev.snapshot_sha256}"]
     for inp in ev.inputs:
-        actual = sha256_file(case_dir / inp["path"])
+        actual = sha256_file(safe_resolve(case_dir, inp["path"]))
         if actual != inp["sha256"]:
             problems.append(f"input {inp['path']} changed (sha256 {actual[:12]} != {inp['sha256'][:12]})")
     with open_readonly(snapshot) as con:
@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> None:
 
     path = find_evidence(args.evidence, args.runs)
     ev = Evidence.from_json(json.loads(path.read_text(encoding="utf-8")))
-    case_dir = args.cases / ev.case_id
+    case_dir = safe_resolve(args.cases, ev.case_id)
 
     print(f"evidence   {ev.evidence_id}  ({path})")
     print(f"kind       {ev.kind}   stage {ev.stage}   period {ev.period}   status {ev.status}")

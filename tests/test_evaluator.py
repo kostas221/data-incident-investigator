@@ -199,7 +199,7 @@ def test_prose_contains_only_accepted_claims(case_a):
     )
     text = render(ev, inv.case["alert"])
     assert INT in text and FCT not in text
-    assert "1 ισχυρισμοί απορρίφθηκαν" in text
+    assert "1 ισχυρισμός απορρίφθηκε" in text
     assert "Ανεξήγητο υπόλοιπο: €0,00" in text
 
 
