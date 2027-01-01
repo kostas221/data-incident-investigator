@@ -61,8 +61,9 @@ class Phase13MCPTests(unittest.TestCase):
         )
         by_id = {r["id"]: r for r in replies}
         self.assertEqual(by_id[1]["result"]["protocolVersion"], "2024-11-05")
-        # A server must not claim support for a lifecycle it has not implemented.
-        self.assertEqual(by_id[3]["result"]["protocolVersion"], "2025-03-26")
+        # 2026-07-28 is now negotiated with _meta metadata and server/discover support.
+        self.assertEqual(by_id[3]["result"]["protocolVersion"], "2026-07-28")
+        self.assertTrue(by_id[3]["result"]["_meta"]["dii.supports_discover"])
         self.assertEqual(by_id[2]["result"], by_id[4]["result"])
         self.assertEqual(by_id[5]["error"]["code"], -32602)
         self.assertEqual(by_id[6]["error"]["code"], -32602)

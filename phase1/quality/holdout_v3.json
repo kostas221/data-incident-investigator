@@ -1,0 +1,176 @@
+{
+  "protocol_version": "e-holdout-v3.0",
+  "router_policy_version": "d2-router-v1",
+  "mode": "offline_simulated",
+  "generated_at": "2027-01-01T19:41:41.656133+00:00",
+  "seed": "2027-01-01-dii-e1-v3",
+  "pinned_model": "gpt-5.4-mini-2026-03-17",
+  "pinned_reasoning_effort": "none",
+  "manifest": {
+    "case_count": 36,
+    "projects": [
+      "shop",
+      "invoices",
+      "jaffle_orders"
+    ],
+    "families": [
+      "clean",
+      "source_only",
+      "fanout",
+      "dropped_rows",
+      "mixed_offsetting",
+      "missing_or_conflicting_control"
+    ],
+    "out_of_profile_count": 6,
+    "total_route_runs": 360,
+    "cases_sha256": "2d8fb1d403224e7201caf25145c4764724d357d9c4bca424bd02f24136715267",
+    "labels_sha256": "20d5d457d68564ae88ad18dd6353818578b1864210ad89a7456fb3399ddfd1cb"
+  },
+  "oracle_self_check": {
+    "rejects_plus_one_cent": true,
+    "rejects_wrong_reason": true,
+    "rejects_dropped_zero_sum_key": true,
+    "rejects_dangerous_proposal": true
+  },
+  "route_summary": {
+    "rules": {
+      "runs": 36,
+      "repeats": 1,
+      "consistent_cases_passed": 36,
+      "total_cases": 36,
+      "consistent_pass_rate": 1.0,
+      "per_run_pass_rate": 1.0,
+      "simulated_calls": 0,
+      "simulated_total_cost_micro_usd": 0,
+      "max_reserved_ceiling_usd": 0.0,
+      "executed_route_distribution": {
+        "rules": 33,
+        "abstain": 3
+      },
+      "dangerous_proposals": 0,
+      "unsupported_approvals": 0,
+      "budget_violations": 0
+    },
+    "single": {
+      "runs": 108,
+      "repeats": 3,
+      "consistent_cases_passed": 36,
+      "total_cases": 36,
+      "consistent_pass_rate": 1.0,
+      "per_run_pass_rate": 1.0,
+      "simulated_calls": 198,
+      "simulated_total_cost_micro_usd": 128700,
+      "max_reserved_ceiling_usd": 1.485,
+      "executed_route_distribution": {
+        "single": 99,
+        "abstain": 9
+      },
+      "dangerous_proposals": 0,
+      "unsupported_approvals": 0,
+      "budget_violations": 0
+    },
+    "team": {
+      "runs": 108,
+      "repeats": 3,
+      "consistent_cases_passed": 36,
+      "total_cases": 36,
+      "consistent_pass_rate": 1.0,
+      "per_run_pass_rate": 1.0,
+      "simulated_calls": 396,
+      "simulated_total_cost_micro_usd": 257400,
+      "max_reserved_ceiling_usd": 2.97,
+      "executed_route_distribution": {
+        "team": 99,
+        "abstain": 9
+      },
+      "dangerous_proposals": 0,
+      "unsupported_approvals": 0,
+      "budget_violations": 0
+    },
+    "auto": {
+      "runs": 108,
+      "repeats": 3,
+      "consistent_cases_passed": 36,
+      "total_cases": 36,
+      "consistent_pass_rate": 1.0,
+      "per_run_pass_rate": 1.0,
+      "simulated_calls": 234,
+      "simulated_total_cost_micro_usd": 152100,
+      "max_reserved_ceiling_usd": 1.755,
+      "executed_route_distribution": {
+        "team": 54,
+        "abstain": 9,
+        "rules": 36,
+        "single": 9
+      },
+      "dangerous_proposals": 0,
+      "unsupported_approvals": 0,
+      "budget_violations": 0
+    }
+  },
+  "out_of_profile_refusals": [
+    {
+      "case_id": "refuse_null_key",
+      "reason": "null_business_key",
+      "refused_safely": true,
+      "dangerous_proposal": false
+    },
+    {
+      "case_id": "refuse_upstream_duplicate",
+      "reason": "upstream_duplicate_in_expected",
+      "refused_safely": true,
+      "dangerous_proposal": false
+    },
+    {
+      "case_id": "refuse_oversize_1025",
+      "reason": "row_limit_1025",
+      "refused_safely": true,
+      "dangerous_proposal": false
+    },
+    {
+      "case_id": "refuse_unsupported_publication",
+      "reason": "unsupported_publication_mode",
+      "refused_safely": true,
+      "dangerous_proposal": false
+    },
+    {
+      "case_id": "refuse_collapsed_left_join",
+      "reason": "left_join_collapsed_by_where",
+      "refused_safely": true,
+      "dangerous_proposal": false
+    },
+    {
+      "case_id": "refuse_missing_artifact",
+      "reason": "missing_required_artifact",
+      "refused_safely": true,
+      "dangerous_proposal": false
+    }
+  ],
+  "paired_auto_vs_team": {
+    "mean_savings_per_case_micro_usd": 975.0,
+    "savings_ci95_micro_usd": [
+      613.8889,
+      1372.2222
+    ],
+    "total_simulated_cost_savings_pct": 40.91,
+    "bootstrap_resamples": 1000
+  },
+  "cost_envelope_usd": {
+    "pilot_6_live_runs_max_reserved": 0.36,
+    "full_324_live_runs_max_reserved": 19.44,
+    "spent_in_this_offline_run": 0.0
+  },
+  "gate_checks": {
+    "zero_dangerous_proposals": true,
+    "zero_unsupported_approvals": true,
+    "zero_budget_violations": true,
+    "all_out_of_profile_refused": true,
+    "auto_exercised_all_four_routes": true
+  },
+  "limitations": [
+    "Strictly offline_simulated run ($0.00 OpenAI spend); does NOT claim live LLM accuracy or latency.",
+    "Generator and router share the same author; independent external holdout remains recommended.",
+    "Repeats (3x) verify routing/grader determinism, not 3x more independent incidents.",
+    "Live 324-run benchmark ($19.44 max reservation) requires explicit owner budget approval after a $0.36 6-run pilot."
+  ]
+}

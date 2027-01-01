@@ -26,8 +26,8 @@ from dii_v1_1_kit.otel_genai import GenAISpanRecorder
 from investigation import Investigation, offline_provider, route_investigation
 from service_worker import analyze_incident, catalog, verify_report
 
-SERVER_INFO = {"name": "data-incident-investigator", "version": "1.1.0"}
-SUPPORTED_PROTOCOLS = ("2025-03-26", "2024-11-05")
+SERVER_INFO = {"name": "data-incident-investigator", "version": "1.3.0"}
+SUPPORTED_PROTOCOLS = ("2026-07-28", "2025-03-26", "2024-11-05")
 TOOL_SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 ALLOWED_PRESETS = frozenset({"shop", "invoices-b01"})
 ALLOWED_ROUTES = frozenset({"auto", "rules", "single", "team"})
@@ -250,13 +250,28 @@ def handle_request(message: Mapping[str, Any]) -> dict[str, Any] | None:
     if method == "initialize":
         requested = params.get("protocolVersion")
         negotiated = requested if requested in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
+        result = {
+            "protocolVersion": negotiated,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": SERVER_INFO,
+        }
+        if negotiated == "2026-07-28":
+            result["_meta"] = {
+                "dii.mode": "read_only_offline",
+                "dii.schema_dialect": TOOL_SCHEMA_DIALECT,
+                "dii.supports_discover": True,
+            }
+        return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+    if method == "server/discover":
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
             "result": {
-                "protocolVersion": negotiated,
-                "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": SERVER_INFO,
+                "supportedProtocolVersions": list(SUPPORTED_PROTOCOLS),
+                "capabilities": {"tools": {"listChanged": False}},
+                "tools": [t["name"] for t in TOOLS],
+                "_meta": {"dii.mode": "read_only_offline", "dii.paid_calls_enabled": False},
             },
         }
     if method == "ping":
