@@ -47,8 +47,11 @@ def test_summary_counts_per_case_and_compares_architectures():
     assert s["per_arch"]["team"]["cost_per_success_usd"] == pytest.approx(0.09 / 8, abs=1e-6)
     assert s["per_arch"]["single"]["failure_rate"] == pytest.approx(5 / 9, abs=1e-4)
     assert s["per_arch"]["team"]["recheck_rate"] == pytest.approx(3 / 9, abs=1e-4)
-    assert s["comparisons"]["team_vs_single"] == {"cases_better": 2, "cases_worse": 0, "cases_tied": 1,
-                                                  "sign_test_p": 0.5}
+    comp = s["comparisons"]["team_vs_single"]
+    assert {k: comp[k] for k in ("cases_better", "cases_worse", "cases_tied", "sign_test_p")} == {
+        "cases_better": 2, "cases_worse": 0, "cases_tied": 1, "sign_test_p": 0.5,
+    }
+    assert {"delta", "ci_low", "ci_high", "significant"} <= set(comp["bootstrap_95ci"])
     md = ev_mod.summary_markdown(s)
     assert "| c2 | 1/3 | 3/3 |" in md and "Αποτυχίες" in md and "Κόστος / επιτυχία" in md
 

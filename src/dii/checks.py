@@ -27,11 +27,16 @@ def summarize(e) -> str:
     elif e.kind == "source_totals":
         control = "n/a" if r["control_cents"] is None else eur(r["control_cents"], False)
         body = f"control={control}  loaded={eur(r['loaded_cents'], False)}"
+    elif e.kind == "staging_reconciliation":
+        body = (f"raw={eur(r['raw_cents'], False)}  stg={eur(r['stg_cents'], False)}"
+                f"  effect={eur(r['effect_cents'])}")
     elif e.kind == "version_comparison":
         body = (f"before={eur(r['before_cents'], False)}  after={eur(r['after_cents'], False)}"
                 f"  effect={eur(r['effect_cents'])}")
     elif e.kind == "join_inspection":
-        body = f"dropped={r['dropped_count']} rows {eur(r['dropped_cents'], False)}  kept_by={r['kept_by_key_cents']}"
+        body = (f"dropped={r['dropped_count']} rows {eur(r['dropped_cents'], False)}"
+                f"  duplicated={r['duplicated_rows']} rows {eur(r['duplicated_cents'], False)}"
+                f"  kept_by={r['kept_by_key_cents']}")
     elif e.kind == "model_diff":
         body = f"deployed {r['deployed_at']}  join_only={r['join_only']}  changed_lines={len(r['changed_lines'])}"
     elif e.kind == "lineage":

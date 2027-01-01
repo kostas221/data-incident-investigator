@@ -16,12 +16,15 @@ import argparse
 import hashlib
 import json
 import math
+import random
+import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from dii import baseline as baseline_mod
 from dii.agents import cli as agent_cli
 from dii.agents.llm import Budget, ReplayLLM, Usage
 from dii.agents.single import SUBMIT_TOOL, run_single_agent, system_prompt
@@ -35,10 +38,27 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC_DIRS = [ROOT / "scenarios" / "specs", ROOT / "scenarios" / "specs_eval"]
 FREEZE_FILE = ROOT / "eval" / "freeze.json"
 ARCHS = {"single": "single_agent", "fixed": "team_fixed", "team": "team_dynamic"}
+ALL_ARCHS = {**ARCHS, "baseline": "deterministic_baseline", "hybrid": "hybrid_baseline_single"}
 FROZEN_FILES = [
     "src/dii/claims.py", "src/dii/evidence.py", "src/dii/tools.py", "src/dii/grading.py", "src/dii/snapshot.py",
-    "src/dii/agents/llm.py", "src/dii/agents/single.py", "src/dii/agents/team.py", "docs/metric_definition.md",
+    "src/dii/checks.py", "src/dii/baseline.py", "src/dii/builder.py", "src/dii/eval.py",
+    "src/dii/agents/llm.py", "src/dii/agents/single.py", "src/dii/agents/team.py",
+    "docs/metric_definition.md", "pyproject.toml", "uv.lock",
 ]
+
+
+def git_provenance() -> dict:
+    """Best-effort git commit and dirty status for reproducible benchmark metadata."""
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        dirty = bool(subprocess.run(
+            ["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.strip())
+        return {"commit": commit, "dirty": dirty}
+    except Exception:
+        return {"commit": None, "dirty": None}
 
 
 # -- freeze ------------------------------------------------------------------------------------------
@@ -126,7 +146,26 @@ def select_cases(split: str | None, case_ids: list[str] | None) -> list[dict]:
 def run_one(case_dir: Path, arch: str, llm_or_llms, budget: Budget, solutions: Path, worker_timeout_s: float):
     t0 = time.perf_counter()
     with Investigation(case_dir) as inv:
-        if arch == "single":
+        if arch == "baseline":
+            report = baseline_mod.investigate(inv)
+            run = type("_BaselineRun", (), {
+                "stop": "deterministic", "rounds": 0, "trace": [], "tool_calls": list(inv.evidence),
+                "summary": lambda self, b: {"case_id": inv.case["case_id"], "architecture": "deterministic_baseline",
+                                            "stop": "deterministic", "usage": b.usage.to_json()},
+            })()
+        elif arch == "hybrid":
+            report = baseline_mod.investigate(inv)
+            ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
+            if ev.status == "fully_explained":
+                run = type("_HybridBaselineRun", (), {
+                    "stop": "deterministic", "rounds": 0, "trace": [], "tool_calls": list(inv.evidence),
+                    "summary": lambda self, b: {"case_id": inv.case["case_id"],
+                                                "architecture": "hybrid_baseline_single",
+                                                "stop": "deterministic", "usage": b.usage.to_json()},
+                })()
+            else:
+                report, run = run_single_agent(inv, llm_or_llms, budget)
+        elif arch == "single":
             report, run = run_single_agent(inv, llm_or_llms, budget)
         else:
             llms = llm_or_llms if isinstance(llm_or_llms, dict) else {r: llm_or_llms for r in ROLES}
@@ -172,31 +211,42 @@ def _replay_llms(transcript: dict, arch: str):
 
 def execute(plan: list[tuple[dict, str, int]], make_llm, out: Path, args, prices: dict | None,
             meta: dict) -> list[dict]:
+    resume = getattr(args, "resume", False)
     rows: list[dict] = []
+    done_keys: set[tuple[str, str, int]] = set()
     spent = 0.0
     out.mkdir(parents=True, exist_ok=True)
-    (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     results_file = out / "results.jsonl"
-    results_file.write_text("", encoding="utf-8")
+    if resume and results_file.exists():
+        rows = [json.loads(line) for line in results_file.read_text(encoding="utf-8").splitlines() if line]
+        done_keys = {(r["case_id"], r["arch"], r["attempt"]) for r in rows}
+        spent = sum(r["cost_usd"] for r in rows)
+    else:
+        (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+        results_file.write_text("", encoding="utf-8")
     for i, (spec, arch, attempt) in enumerate(plan, 1):
+        if (spec["case_id"], arch, attempt) in done_keys:
+            continue
         if args.max_eval_cost_usd is not None and spent >= args.max_eval_cost_usd:
             print(f"   eval budget ${args.max_eval_cost_usd:.2f} reached after ${spent:.4f}: "
                   f"{len(plan) - i + 1} runs not started")
             break
         case_dir = args.cases_dir / spec["case_id"]
         budget = Budget(max_total_tokens=args.max_total_tokens, max_cost_usd=args.max_cost_usd, usage=Usage(prices=prices))
-        inv, run, report, ev, graded, seconds = run_one(case_dir, arch, make_llm(spec, arch, attempt), budget,
+        llm_obj = None if arch == "baseline" else make_llm(spec, arch, attempt)
+        inv, run, report, ev, graded, seconds = run_one(case_dir, arch, llm_obj, budget,
                                                         args.solutions, args.worker_timeout)
-        run_dir = out / "runs" / spec["case_id"] / ARCHS[arch] / f"a{attempt}"
-        agent_cli.save_run(run_dir, inv, run, budget, report, ev, graded)
+        run_dir = out / "runs" / spec["case_id"] / ALL_ARCHS[arch] / f"a{attempt}"
+        if arch in ARCHS and getattr(run, "stop", None) != "deterministic":
+            agent_cli.save_run(run_dir, inv, run, budget, report, ev, graded)
         row = result_row(spec, arch, attempt, run, ev, graded, budget, seconds, run_dir.relative_to(out))
         rows.append(row)
         spent += row["cost_usd"]
         with open(results_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
         mark = "PASS" if row["success"] else "fail"
-        print(f"   [{i:>3}/{len(plan)}] {spec['case_id']} {arch:<6} a{attempt}  {mark}  stop={row['stop']:<16} "
-              f"tokens={row['tokens']:>7,}  ${row['cost_usd']:.4f}  {row['seconds']:>5.1f}s")
+        print(f"   [{i:>3}/{len(plan)}] {spec['case_id']} {arch:<8} a{attempt}  {mark}  stop={row['stop']:<16} "
+              f"tokens={row['tokens']:>7,}  ${row['cost_usd']:.4f}  {row['seconds']:>5.2f}s")
     return rows
 
 
@@ -213,8 +263,58 @@ def sign_test(wins: int, losses: int) -> float:
     return min(1.0, 2 * p)
 
 
+def pass_at_k(trials: list[bool], k: int) -> float:
+    """Unbiased estimator for probability that at least 1 of k independent attempts succeeds."""
+    n, c = len(trials), sum(trials)
+    if n < k:
+        return float(c > 0)
+    if n - c < k:
+        return 1.0
+    return 1.0 - math.comb(n - c, k) / math.comb(n, k)
+
+
+def pass_hat_k(trials: list[bool], k: int) -> float:
+    """Unbiased estimator for pass^k: probability that ALL k independent attempts succeed."""
+    n, c = len(trials), sum(trials)
+    if n < k:
+        return float(c == n)
+    if c < k:
+        return 0.0
+    return math.comb(c, k) / math.comb(n, k)
+
+
+def paired_bootstrap_ci(
+    by_case_a: dict[str, list[float]],
+    by_case_b: dict[str, list[float]],
+    resamples: int = 10_000,
+    seed: int = 42,
+) -> dict:
+    """Paired task-level bootstrap 95% CI for mean(B) - mean(A) over shared cases."""
+    cases = sorted(set(by_case_a) & set(by_case_b))
+    if not cases:
+        return {"delta": 0.0, "ci_low": 0.0, "ci_high": 0.0, "significant": False}
+    vals_a = {c: sum(by_case_a[c]) / len(by_case_a[c]) for c in cases}
+    vals_b = {c: sum(by_case_b[c]) / len(by_case_b[c]) for c in cases}
+    observed = (sum(vals_b.values()) - sum(vals_a.values())) / len(cases)
+    rng = random.Random(seed)
+    diffs = []
+    n = len(cases)
+    for _ in range(resamples):
+        sample = [rng.choice(cases) for _ in range(n)]
+        diffs.append((sum(vals_b[c] for c in sample) - sum(vals_a[c] for c in sample)) / n)
+    diffs.sort()
+    lo = diffs[int(0.025 * resamples)]
+    hi = diffs[min(resamples - 1, int(0.975 * resamples))]
+    return {
+        "delta": round(observed, 4),
+        "ci_low": round(lo, 4),
+        "ci_high": round(hi, 4),
+        "significant": not (lo <= 0 <= hi),
+    }
+
+
 def summarize(rows: list[dict], meta: dict) -> dict:
-    archs = [a for a in ARCHS if any(r["arch"] == a for r in rows)]
+    archs = [a for a in ALL_ARCHS if any(r["arch"] == a for r in rows)]
     cases = sorted({r["case_id"] for r in rows})
     per_arch = {}
     for a in archs:
@@ -226,10 +326,20 @@ def summarize(rows: list[dict], meta: dict) -> dict:
         timeouts = sum(1 for r in rs if r.get("had_timeout") or r.get("stop") == "timeout")
         tool_calls_known = [r["tool_calls"] for r in rs if "tool_calls" in r]
         agent_calls_known = [r["calls"] for r in rs if "calls" in r]
+        by_case_trials: dict[str, list[bool]] = defaultdict(list)
+        for r in rs:
+            by_case_trials[r["case_id"]].append(bool(r["success"]))
+        min_attempts = min(len(v) for v in by_case_trials.values())
+        k_rel = min(3, min_attempts)
+        p_at_k = sum(pass_at_k(v, k_rel) for v in by_case_trials.values()) / len(by_case_trials)
+        p_hat_k = sum(pass_hat_k(v, k_rel) for v in by_case_trials.values()) / len(by_case_trials)
         per_arch[a] = {
             "runs": n,
             "success": successes,
             "failure_rate": round((n - successes) / n, 4),
+            "pass_at_k": round(p_at_k, 4),
+            "pass_hat_k": round(p_hat_k, 4),
+            "reliability_k": k_rel,
             "diagnosis_correct": sum(r["diagnosis_correct"] for r in rs),
             "mean_amount_error_cents": round(sum(r["amount_error_cents"] for r in rs) / n),
             "total_cost_usd": total_cost,
@@ -238,7 +348,7 @@ def summarize(rows: list[dict], meta: dict) -> dict:
             "mean_tokens": round(sum(r["tokens"] for r in rs) / n),
             "mean_tool_calls": round(sum(tool_calls_known) / len(tool_calls_known), 2) if tool_calls_known else None,
             "mean_agent_calls": round(sum(agent_calls_known) / len(agent_calls_known), 2) if agent_calls_known else None,
-            "mean_seconds": round(sum(r["seconds"] for r in rs) / n, 1),
+            "mean_seconds": round(sum(r["seconds"] for r in rs) / n, 2),
             "rechecks": rechecks,
             "recheck_rate": round(rechecks / n, 4),
             "timeouts": timeouts,
@@ -250,21 +360,30 @@ def summarize(rows: list[dict], meta: dict) -> dict:
                        f"{sum(1 for r in rows if r['case_id'] == c and r['arch'] == a)}"
                     for a in archs} for c in cases}
     comparisons = {}
-    for a, b in [("single", "team"), ("single", "fixed"), ("fixed", "team")]:
+    pairs = [("baseline", "single"), ("single", "hybrid"), ("single", "team"), ("single", "fixed"), ("fixed", "team")]
+    for a, b in pairs:
         if a not in archs or b not in archs:
             continue
         wins = losses = ties = 0
+        by_a: dict[str, list[float]] = {}
+        by_b: dict[str, list[float]] = {}
         for c in cases:
-            ra = [r["success"] for r in rows if r["case_id"] == c and r["arch"] == a]
-            rb = [r["success"] for r in rows if r["case_id"] == c and r["arch"] == b]
+            ra = [float(r["success"]) for r in rows if r["case_id"] == c and r["arch"] == a]
+            rb = [float(r["success"]) for r in rows if r["case_id"] == c and r["arch"] == b]
             if not ra or not rb:
                 continue
+            by_a[c], by_b[c] = ra, rb
             da, db = sum(ra) / len(ra), sum(rb) / len(rb)
             wins += db > da
             losses += db < da
             ties += db == da
-        comparisons[f"{b}_vs_{a}"] = {"cases_better": wins, "cases_worse": losses, "cases_tied": ties,
-                                      "sign_test_p": round(sign_test(wins, losses), 4)}
+        comparisons[f"{b}_vs_{a}"] = {
+            "cases_better": wins,
+            "cases_worse": losses,
+            "cases_tied": ties,
+            "sign_test_p": round(sign_test(wins, losses), 4),
+            "bootstrap_95ci": paired_bootstrap_ci(by_a, by_b),
+        }
     failures = [{k: r[k] for k in ("case_id", "arch", "attempt", "stop", "diagnosis_correct", "amount_error_cents",
                                    "run_dir")} for r in rows if not r["success"]]
     return {"meta": meta, "per_arch": per_arch, "per_case": per_case, "comparisons": comparisons,
@@ -276,14 +395,14 @@ def summary_markdown(s: dict) -> str:
     lines = [f"# Αξιολόγηση: {m.get('label')}", "",
              f"- split: `{m.get('split')}` · περιστατικά: {m.get('cases')} · προσπάθειες: {m.get('attempts')}",
              f"- μοντέλο: `{m.get('llm', {}).get('model')}` ({m.get('llm', {}).get('provider')}, {m.get('mode')})",
-             f"- όριο ανά run: {m.get('max_total_tokens') or 0:,} tokens, ${m.get('max_cost_usd')} · freeze: {m.get('freeze')}",
+             f"- όριο ανά run: {m.get('max_total_tokens') or 0:,} tokens, ${m.get('max_cost_usd')} · freeze: {m.get('freeze')} · git: `{m.get('git', {}).get('commit')}` (dirty={m.get('git', {}).get('dirty')})",
              "", "## Ανά αρχιτεκτονική", "",
-             "| Αρχιτεκτονική | Επιτυχίες | Σωστή διάγνωση | Μέσο σφάλμα ποσού | Μέσο κόστος | Κόστος / επιτυχία | Συνολικό κόστος | Μέσα tokens | Μέσα tool calls | Μέσος χρόνος | Επανέλεγχοι | Timeouts | Διακοπές |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+             "| Αρχιτεκτονική | Επιτυχίες | pass^k | Σωστή διάγνωση | Μέσο σφάλμα ποσού | Μέσο κόστος | Κόστος / επιτυχία | Συνολικό κόστος | Μέσα tokens | Μέσα tool calls | Μέσος χρόνος | Επανέλεγχοι | Timeouts | Διακοπές |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for a, p in s["per_arch"].items():
         cps = f"${p['cost_per_success_usd']:.4f}" if p["cost_per_success_usd"] is not None else "n/a"
         mtc = f"{p['mean_tool_calls']:.1f}" if p["mean_tool_calls"] is not None else "n/a"
-        lines.append(f"| {a} | {p['success']}/{p['runs']} | {p['diagnosis_correct']}/{p['runs']} | "
+        lines.append(f"| {a} | {p['success']}/{p['runs']} | {p.get('pass_hat_k', 'n/a')} (k={p.get('reliability_k', '?')}) | {p['diagnosis_correct']}/{p['runs']} | "
                      f"{eur(p['mean_amount_error_cents'], False)} | ${p['mean_cost_usd']:.4f} | {cps} | ${p['total_cost_usd']:.4f} | "
                      f"{p['mean_tokens']:,} | {mtc} | {p['mean_seconds']}s | {p['rechecks']} | {p['timeouts']} | "
                      + ", ".join(f"{k}: {v}" for k, v in p["stops"].items()) + " |")
@@ -293,11 +412,13 @@ def summary_markdown(s: dict) -> str:
     for c, by in s["per_case"].items():
         lines.append(f"| {c} | " + " | ".join(by.get(a, "-") for a in archs) + " |")
     if s["comparisons"]:
-        lines += ["", "## Σύγκριση ανά περιστατικό (sign test, ισοπαλίες εκτός)", "",
-                  "| Σύγκριση | Καλύτερα | Χειρότερα | Ισοπαλίες | p |", "|---|---|---|---|---|"]
+        lines += ["", "## Σύγκριση ανά περιστατικό (sign test & paired bootstrap 95% CI)", "",
+                  "| Σύγκριση | Καλύτερα | Χειρότερα | Ισοπαλίες | p | Δ(success) 95% CI |", "|---|---|---|---|---|---|"]
         for k, c in s["comparisons"].items():
+            ci = c.get("bootstrap_95ci") or {}
+            ci_str = f"{ci.get('delta', 0):+.4f} [{ci.get('ci_low', 0):+.4f}, {ci.get('ci_high', 0):+.4f}]"
             lines.append(f"| {k.replace('_vs_', ' έναντι ')} | {c['cases_better']} | {c['cases_worse']} | "
-                         f"{c['cases_tied']} | {c['sign_test_p']} |")
+                         f"{c['cases_tied']} | {c['sign_test_p']} | {ci_str} |")
     if s["failures"]:
         lines += ["", "## Αποτυχίες", "", "| Περιστατικό | Αρχιτεκτονική | Προσπάθεια | Διακοπή | Διάγνωση | Σφάλμα ποσού | Run |",
                   "|---|---|---|---|---|---|---|"]
@@ -325,14 +446,15 @@ def main(argv: list[str] | None = None) -> None:
     run_p = sub.add_parser("run", help="run architectures x cases x attempts")
     run_p.add_argument("--split", default="dev", choices=["dev", "eval"])
     run_p.add_argument("--case", dest="case_ids", action="append", help="only these case ids (repeatable)")
-    run_p.add_argument("--arch", nargs="+", default=list(ARCHS), choices=list(ARCHS))
+    run_p.add_argument("--arch", nargs="+", default=list(ARCHS), choices=list(ALL_ARCHS))
     run_p.add_argument("--attempts", type=int, default=3)
-    run_p.add_argument("--live", action="store_true", required=True, help="call the provider (costs money)")
+    run_p.add_argument("--live", action="store_true", help="call the provider (costs money; omit for baseline-only)")
     agent_cli.add_model_args(run_p)
     run_p.add_argument("--max-eval-cost-usd", type=float, default=2.00,
                        help="stop starting new runs once the whole evaluation has spent this much")
     run_p.add_argument("--worker-timeout", type=float, default=180)
     run_p.add_argument("--allow-unfrozen", action="store_true", help="eval split only: run although the freeze changed")
+    run_p.add_argument("--resume", action="store_true", help="append missing runs to an existing eval directory")
 
     rep_p = sub.add_parser("replay", help="re-run a recorded evaluation offline and re-score it")
     rep_p.add_argument("eval_dir", type=Path)
@@ -368,14 +490,19 @@ def main(argv: list[str] | None = None) -> None:
         if missing:
             raise SystemExit(f"cases not built: {missing}. Run `uv run dii-build` first (once; rebuilding changes "
                              "the snapshot and invalidates recorded runs).")
-        prices = agent_cli.prices_from_args(args)
-        llm = agent_cli.build_live_llm(args, prices)
+        needs_llm = any(a != "baseline" for a in args.arch)
+        if needs_llm and not args.live:
+            raise SystemExit("Pass --live for LLM architectures (single/fixed/team/hybrid), or --arch baseline.")
+        prices = agent_cli.prices_from_args(args) if needs_llm else None
+        llm = agent_cli.build_live_llm(args, prices) if needs_llm else None
         plan = [(s, a, k) for s in specs for a in args.arch for k in range(1, args.attempts + 1)]
-        meta = {"label": label, "mode": "live", "split": args.split, "cases": [s["case_id"] for s in specs],
-                "archs": args.arch, "attempts": args.attempts, "llm": llm.describe(), "prices_per_mtok": prices,
+        llm_desc = llm.describe() if llm is not None else {"provider": "none", "mode": "deterministic", "model": "baseline"}
+        meta = {"label": label, "mode": "live" if needs_llm else "offline-baseline", "split": args.split,
+                "cases": [s["case_id"] for s in specs],
+                "archs": args.arch, "attempts": args.attempts, "llm": llm_desc, "prices_per_mtok": prices,
                 "max_total_tokens": args.max_total_tokens, "max_cost_usd": args.max_cost_usd,
                 "max_eval_cost_usd": args.max_eval_cost_usd, "worker_timeout_s": args.worker_timeout,
-                "freeze": freeze_state, "started_at": datetime.now(timezone.utc).isoformat()}
+                "freeze": freeze_state, "git": git_provenance(), "started_at": datetime.now(timezone.utc).isoformat()}
         print(f"== eval {label}: {len(plan)} runs ({len(specs)} cases x {len(args.arch)} archs x {args.attempts}), "
               f"freeze {freeze_state}")
         rows = execute(plan, lambda spec, arch, attempt: llm, out, args, prices, meta)
@@ -393,7 +520,7 @@ def main(argv: list[str] | None = None) -> None:
         print(f"== replay of {src.name}: {len(plan)} recorded runs, no API calls")
         rows = execute(plan, lambda spec, arch, attempt: _replay_llms(transcripts[(spec["case_id"], arch, attempt)], arch),
                        out, args, meta_src.get("prices_per_mtok"), meta)
-        same = sum(1 for a, b in zip(old_rows, rows) if (a["success"], a["amount_error_cents"]) == (b["success"], b["amount_error_cents"]))
+        same = sum(1 for a, b in zip(old_rows, rows, strict=True) if (a["success"], a["amount_error_cents"]) == (b["success"], b["amount_error_cents"]))
         print(f"   reproduced {same}/{len(old_rows)} recorded outcomes")
         meta["reproduced"] = f"{same}/{len(old_rows)}"
 

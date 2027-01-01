@@ -1,0 +1,27 @@
+{
+  "case_id": "case_103",
+  "split": "eval",
+  "family": "where_filter_regression",
+  "seed": 5103,
+  "description": "int_orders_with_store adds WHERE o.net_cents >= 10000 AND o.store_id > 0. Must be classified as pipeline_change (NOT pipeline_join_change) by sqlglot AST diff.",
+  "metric": "daily_net_revenue",
+  "periods": {"baseline": "2026-11-23", "current": "2026-11-30"},
+  "observed_at": "2026-12-01T07:00:00+02:00",
+  "store_count": 10,
+  "recoded_stores": null,
+  "days": [
+    {"date": "2026-11-23", "segments": [{"store_ids": [1,2,3,4,5,6,7,8,9,10], "net_cents": 10000000}]},
+    {"date": "2026-11-30", "segments": [{"store_ids": [1,2,3,4,5,6,7,8,9,10], "net_cents": 10000000}]}
+  ],
+  "source_control": true,
+  "changes": [
+    {"model": "int_orders_with_store", "after": "high_value_where_and", "deployed_at": "2026-11-30T15:00:00+02:00"}
+  ],
+  "expected_alert": {"baseline_cents": 9647978, "observed_cents": 9644038},
+  "solution": {
+    "diagnosis": "pipeline_change",
+    "causes": [{"claim_type": "pipeline_change", "stage": "int_orders_with_store", "amount_cents": -3940}],
+    "unexplained_cents": 0,
+    "notify": "analytics engineering (WHERE filter regression in int_orders_with_store)"
+  }
+}

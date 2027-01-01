@@ -4,12 +4,17 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --python 3.12
+      - run: uvx ruff check src --select F,B,ASYNC,S102,S105,S106,S107,S108,S110,S301,S310 --ignore E501
       - run: uv run --no-sync pytest -q
       - run: uv run --no-sync python benchmarks/report.py
       - run: node --check viewer/app.js && node --check viewer/data.js

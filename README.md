@@ -1,12 +1,19 @@
 # Data Incident Investigator
 
-[Offline checks and replay](#offline)
+[![Offline checks](https://github.com/kostas221/data-incident-investigator/actions/workflows/ci.yml/badge.svg)](https://github.com/kostas221/data-incident-investigator/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+![Tests](https://img.shields.io/badge/tests-143%2B%20passing-brightgreen)
+![MCP](https://img.shields.io/badge/MCP-2026--07--28-informational)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-**Revenue fell from €100,000 to €82,000. Which part of the drop is real?** In this synthetic incident, source totals fell €7,000 and a changed SQL join accounts for another €11,000. A LangGraph orchestrator follows a data worker's finding by dispatching a pipeline worker. Python checks the evidence and calculates the accepted amounts using DuckDB and dbt snapshots.
+**Revenue fell from €100,000 to €82,000. Which part of the drop is real?** In this synthetic incident, source totals fell €7,000 and a changed SQL join accounts for another €11,000. Python verifies every piece of evidence and calculates every euro using DuckDB, dbt v2, and `sqlglot` AST diffing — **never the LLM**.
 
-**What did multiple agents buy?** The single agent passed 24/24 attempts, compared with 23/24 for each team. The dynamic team cost about 2.8 times as much per attempt. These repeated trials on eight development incidents do not establish which design generalizes best.
+> **TL;DR (measured, 2027-01-01):**
+> - **Deterministic baseline:** **6/6** (`100%`) at **`$0.0000`**, **`0.22s`** on the 6 new fault families (`case_101`–`case_106`).
+> - **LLM comparison (`single`, 3 attempts each, `store=False`):** **`gpt-6.1-terra`** hit **18/18 (`pass³ = 1.00`, `$0.0054/run`)** vs **`gpt-6-luna`** **16/18 (`pass³ = 0.67`, `$0.0009/run`)**. Recommended production design: **`--arch hybrid` (deterministic → `gpt-6.1-terra` fallback)**.
+> - **Multi-agent dev benchmark (72 live runs):** `single` **24/24** vs `fixed` **23/24** vs `team` **23/24** (`2.8×` more expensive). Live evals caught 2 real prompt-vs-evaluator drift bugs and 1 code bug (`checks.py:34`).
 
-[Offline example](#offline) · [All 72 measurements](benchmarks/dev.json) · [Evidence rules](docs/evidence_rules.md)
+[Live Execution Viewer](https://kostas221.github.io/data-incident-investigator/) · [Offline example](#offline) · [72 dev measurements](benchmarks/dev.json) · [Evidence rules](docs/evidence_rules.md) · [Security](SECURITY.md)
 
 ![Recorded investigation](docs/viewer.png)
 
@@ -63,7 +70,7 @@ flowchart TD
 
 ---
 
-## 3. Six Investigation Tools & Evidence Contract
+## 3. Seven Investigation Tools & Evidence Contract
 
 Every tool call writes one deterministic `Evidence` record per period containing the exact SQL, typed parameters, returned rows, and input file SHA-256 hashes (`status: ok | no_data | error`). Any record can be replayed offline:
 
@@ -73,8 +80,11 @@ uv run dii-evidence ev_6d6382da61a6001d --replay
 
 | Worker | Tools |
 |---|---|
-| `data` | `compare_metric`, `check_source_totals`, `inspect_join` |
+| `data` | `compare_metric`, `check_source_totals`, `inspect_staging`, `inspect_join` |
 | `pipeline` | `get_lineage_and_runs`, `get_model_diff`, `compare_model_versions` |
+
+- `inspect_staging` reconciles `raw.orders` (under the authoritative metric definition) against `main.stg_orders`, separating staging SQL bugs (`staging_change`) from true ingestion loss (`load_loss`).
+- `get_model_diff` uses **`sqlglot` AST diffing** (`read="duckdb"`) to classify `join_only`, preventing `WHERE ... AND ...` regressions from being mislabeled as join changes.
 
 See [docs/evidence_rules.md](docs/evidence_rules.md) and [docs/tools.md](docs/tools.md) for the full contract.
 
@@ -127,9 +137,28 @@ Exact two-sided sign test over cases (ties dropped): `team vs single` (`0 better
 
 1. **Single agent won on cost, speed, and reliability on this task size:** `single` achieved `24/24` at **2.8× lower cost** (`$0.0022` vs `$0.0061`) and **2.3× lower latency** (`6.2s` vs `14.2s`) than `team`. On well-scoped incidents with 6 read-only tools, orchestration overhead did not beat a clean single-agent harness.
 2. **Pilot caught a real prompt-vs-evaluator drift bug:** In the 6-run pilot (`pilot_20261219`, `\$0.0262`), all 3 architectures failed `case_008` by omitting `source_change` (-€4,000). Root cause: `CONTRACT` in [src/dii/agents/single.py](src/dii/agents/single.py) still required source↔load equality *"in each period"* after `claims.py` had been relaxed to *"at least one period"*. After fixing that single line, `case_008` passed **9/9** in `dev_full_20261219`.
-3. **Genuine live dynamic re-investigation occurred (1/24 `team` runs):** In `evals/dev_full_20261219/runs/case_004/team_dynamic/a1`, the orchestrator started with the `data` worker only (`2.36s`), received `F1.data` showing a current-only join loss (`7.90s`), and **dynamically triggered a Round 2 `recheck`** to the `pipeline` worker (`triggered_by: ["F1.data"]`, `11.03s`), completing cleanly at `21.27s`.
-4. **Failure #1 — Evidence ID copy typo (`case_001/team_dynamic/a2`):** Diagnosis was correct (`diagnosis_correct=True`), but the orchestrator copied a 17-character `evidence_id` (`ev_42102bc1c2c2dee76` instead of 16 hex chars). The evaluator rejected the claim as nonexistent evidence. Passing long hex IDs across an extra worker→orchestrator hop creates a concrete reliability risk.
-5. **Failure #2 — Missed cause / empty submission (`case_007/team_fixed/a1`):** The fixed-team orchestrator submitted 0 claims, leaving `+€5,000` unexplained (`diagnosis_correct=False`).
+3. **Live dynamic recheck caveat (`case_004/team_dynamic/a1`):** Inspecting `demo/recording.json` revealed that in Round 1 the orchestrator emitted two separate `assign_tasks` calls (`data` and `pipeline`). Because `team.py` accepted only one `assign_tasks` per turn, the `pipeline` task was rejected in Round 1 and re-issued in Round 2. Prompts now explicitly instruct the orchestrator to bundle both workers inside a single `assign_tasks` call.
+4. **Failure #1 — Evidence ID copy typo (`case_001/team_dynamic/a2`):** Diagnosis was correct (`diagnosis_correct=True`), but the orchestrator copied a 17-character `evidence_id` (`ev_42102bc1c2c2dee76` instead of 16 hex chars). **Fixed:** `submit_report` now pre-validates unknown `evidence_ids` before closing a run (without overwriting previously valid `claims`).
+5. **Failure #2 — Missing duplication summary (`case_007/team_fixed/a1`):** Originally mislabeled as a synthesis omission. In fact, `checks.py:summarize()` omitted `duplicated_rows` / `duplicated_cents`, so the orchestrator correctly refused to trust the worker's narrative without matching evidence summaries. **Fixed:** `summarize()` now reports both dropped and duplicated rows/amounts.
+
+### 5b. Model & Architecture Selection on 6 New Scenarios (`case_101`–`case_106`, 2027-01-01)
+
+After adding `stg_status_filter_bug`, `stg_timezone_dst_bug`, `where_filter_regression`, `compound_same_model`, `opposite_sign_causes`, and `missing_control_with_fanout` (all authored locally to test the upgraded rules — not yet a blind third-party split), we compared `baseline`, `gpt-6-luna`, and `gpt-6.1-terra` with real 2027-01-01 OpenAI pricing (`store=False`, `freeze matches`):
+
+| Option | Success | `pass^3` | Mean Amount Error | Mean Cost / Run | Mean Tokens | Mean Latency |
+|---|---:|---:|---:|---:|---:|---:|
+| **`baseline`** (deterministic) | **6/6** (100%) | **1.00** | €0.00 | **$0.0000** | 0 | **0.22s** |
+| **`gpt-6-luna`** (`single`, `$0.10/$0.50/$0.01`) | 16/18 (88.9%) | 0.67 | €196.29 | $0.0009 | 9,284 | 4.72s |
+| **`gpt-6.1-terra`** (`single`, `$1.00/$5.00/$0.05`) | **18/18** (100%) | **1.00** | **€0.00** | $0.0054 | **8,012** | 8.37s |
+
+*Note:* The initial run (`v1`) caught another prompt-vs-evaluator drift bug: `CONTRACT` still said *"Each stage may be explained by at most one claim"* after compound claims were enabled (`case_104` went from `0/3` to `3/3` on both models after fixing that sentence and clarifying `staging_change` vs `load_loss` overlap). **Production recommendation:** `--arch hybrid` with `gpt-6.1-terra` (`$0.0000` when deterministic rules explain the incident; `$0.0054` fallback otherwise). Note also that `benchmarks/dev.json` used conservative `$0.10/$2.00/$0.10` prices for `gpt-6-luna` rather than `$0.10/$0.50/$0.01`.
+
+### 5c. Production Platform Layer (Phase 4)
+
+- **Adapters & dbt v2:** `src/dii/adapters/` (`IncidentConfig`, `DuckDBAdapter`, optional `PostgresAdapter`, `MetricContract`, `dbt_v2_column_lineage`). `PostgresAdapter` and `AsyncPostgresSaver` are verified live against **`postgres:17-alpine`** (`tests/test_postgres_integration.py`, opt-in via `DII_TEST_POSTGRES_DSN`).
+- **Observability & Routing:** OpenTelemetry GenAI spans (`src/dii/telemetry.py`, `gen_ai.invoke_agent`, `gen_ai.execute_tool`), deterministic owner routing (`src/dii/routing.py`), and durable execution helpers (`src/dii/durable.py`).
+- **Stateless Streamable HTTP MCP (`2026-07-28`) & ASGI 3.0 Service:** `dii-mcp` (`src/dii/mcp_server.py`) and `src/dii/service.py` with hostname-safe `Origin` checks, 1 MiB body limits, OAuth 2.1 / `RFC 9728` / `RFC 8707`, fail-closed HMAC webhooks, and hash-chained `audit.jsonl`.
+- **Container verified:** `docker build` + live smoke test on Docker `29.8.0` (`uid=1000(dii)`, `HEALTHCHECK`, `401`/`403`/`200` MCP checks, Linux replay identical to recording). See `Dockerfile`, `docker-compose.yml`, `SECURITY.md`, and `LICENSE`.
 
 ---
 
@@ -190,11 +219,10 @@ tests/                Automated test suite
 
 ## 9. Known Limitations & Next Steps
 
-- **Independent evaluation pending.** The current configuration has been frozen. New cases must be authored independently under the [held-out protocol](scenarios/specs_eval/README.md) before any final model runs.
-- **One accepted claim per stage:** `claims.py` rejects a second claim targeting the same stage (`double count`), even if two distinct bugs affect the same model.
-- **`join_only` heuristic:** `get_model_diff` checks changed SQL lines with a lightweight regex heuristic; semantic equivalence requires the accompanying same-data `version_comparison`.
-- **Historical trace timestamps:** Pre-2026-12-19 traces record logical `seq` without `elapsed_s`. New runs now record monotonic `elapsed_s`.
-- **Timeout token accounting:** Tokens consumed by a cancelled worker HTTP call are not reported by providers.
+- **Blind independent evaluation pending.** `scenarios/specs_eval/` now holds 6 locally authored cases (`case_101`–`case_106`) across 6 new fault families, verified with `baseline`, `gpt-6-luna`, and `gpt-6.1-terra`. A larger blind third-party split is still needed before claiming broad generalization.
+- **Overlapping positive stage effects:** `claims.py` allows distinct `join_duplication` + negative SQL-change claims on the same stage (e.g., `case_104`), and blocks two positive claims (`join_duplication > 0` + `pipeline_* > 0`) on the same stage to prevent silent double counting.
+- **Simultaneous `staging_change` + `load_loss`:** `source_totals` still compares `source_control` against `main.stg_orders` rather than `raw.orders`, so `baseline.py` suppresses `load_loss` when `staging_change` is non-zero.
+- **Cloud connectors & live integrations pending:** `WarehouseAdapter` supports DuckDB (sandboxed) and optional Postgres; BigQuery/Snowflake/MotherDuck, external OAuth 2.1 IdP, Slack/PagerDuty/Jira clients, and live OTLP collector tests remain future work.
 - **Stack note (Windows):** `dbt==2.0.13` bundles an older DuckDB driver than Python `duckdb==2.0.1`, so `builder.py` writes raw tables with `storage_compatibility_version='v1.4.0'`.
 
 ### Documentation Index

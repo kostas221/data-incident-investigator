@@ -12,8 +12,14 @@ dependencies = [
     # DuckDB's Python client needs IANA zones on Windows (Europe/Athens).
     "langgraph>=1.2.25",
     "openai>=3.61.0",
+    "sqlglot>=30.41.0",
     "tzdata>=2026.6",
 ]
+
+[project.optional-dependencies]
+server = ["uvicorn>=0.34.0"]
+postgres = ["psycopg[binary]>=3.2.0", "langgraph-checkpoint-postgres>=2.0.0"]
+otel = ["opentelemetry-sdk>=1.30.0", "opentelemetry-exporter-otlp>=1.30.0"]
 
 [project.scripts]
 dii-build = "dii.builder:main"
@@ -21,6 +27,7 @@ dii-check = "dii.checks:main"
 dii-evidence = "dii.evidence_cli:main"
 dii-agent = "dii.agents.cli:main"
 dii-eval = "dii.eval:main"
+dii-mcp = "dii.mcp_server:main"
 
 [dependency-groups]
 dev = ["pytest==9.2.0"]
