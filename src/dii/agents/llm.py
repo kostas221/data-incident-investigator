@@ -14,9 +14,13 @@ For a fair architecture comparison, keep one provider and one model for the whol
 
 from __future__ import annotations
 
-import json
 import asyncio
+import json
+import random
+import threading
+import time
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": None, "openai-chat": None}  # openai: pass --model
 
@@ -47,7 +51,7 @@ class ToolCall:
 @dataclass
 class Turn:
     model: str
-    stop: str  # tool_use | end_turn | max_tokens | refusal
+    stop: str  # tool_use | end_turn | max_tokens | refusal | api_error
     text: str
     tool_calls: list[ToolCall]
     usage: dict  # input, output, cache_read, cache_write (input excludes cached tokens)
@@ -218,14 +222,22 @@ class OpenAIResponsesFormat:
                     elif part.get("type") == "refusal":
                         refusal = part.get("refusal", "")
         reason = (raw.get("incomplete_details") or {}).get("reason")
+        error_obj = raw.get("error")
         if refusal is not None or reason == "content_filter":
             stop = "refusal"
+            detail = refusal or reason
+        elif raw.get("status") == "failed" or error_obj:
+            stop = "api_error"
+            detail = json.dumps(error_obj, ensure_ascii=False) if error_obj else "response failed"
         elif raw.get("status") == "incomplete" and not calls:
             stop = "max_tokens"
+            detail = reason
         elif calls:
             stop = "tool_use"
+            detail = reason
         else:
             stop = "end_turn"
+            detail = reason
         u = raw.get("usage") or {}
         total_in = u.get("input_tokens") or 0
         details = u.get("input_tokens_details") or {}
@@ -236,7 +248,7 @@ class OpenAIResponsesFormat:
             model=raw.get("model", ""), stop=stop, text="".join(texts), tool_calls=calls,
             usage={"input": max(total_in - cached - written, 0), "output": u.get("output_tokens") or 0,
                    "cache_read": cached, "cache_write": written},
-            stop_detail=refusal or reason,
+            stop_detail=detail,
         )
 
     def add_assistant(self, raw: dict) -> None:
@@ -262,11 +274,19 @@ class Usage:
     output_tokens: int = 0
     cache_read_input_tokens: int = 0
     cache_creation_input_tokens: int = 0
-    cost_usd: float = 0.0
+    _cost_decimal: Decimal = field(default_factory=lambda: Decimal("0"), repr=False)
     unpriced_calls: int = 0
     calls: int = 0
     models: list[str] = field(default_factory=list)
     prices: dict | None = None  # {"input": .., "output": .., "cached": ..} per MTok, overrides PRICES
+
+    @property
+    def cost_usd(self) -> float:
+        return float(self._cost_decimal)
+
+    @cost_usd.setter
+    def cost_usd(self, value: float) -> None:
+        self._cost_decimal = Decimal(str(value))
 
     @property
     def total_tokens(self) -> int:
@@ -291,15 +311,20 @@ class Usage:
         else:
             self.unpriced_calls += 1
             return
-        self.cost_usd += (u["input"] * p_in + u["output"] * p_out + u["cache_read"] * p_read
-                          + u["cache_write"] * p_write) / 1_000_000
+        turn_cost = (
+            Decimal(u["input"]) * Decimal(str(p_in))
+            + Decimal(u["output"]) * Decimal(str(p_out))
+            + Decimal(u["cache_read"]) * Decimal(str(p_read))
+            + Decimal(u["cache_write"]) * Decimal(str(p_write))
+        ) / Decimal("1000000")
+        self._cost_decimal += turn_cost
 
     def to_json(self) -> dict:
         return {
             "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
             "cache_read_input_tokens": self.cache_read_input_tokens,
             "cache_creation_input_tokens": self.cache_creation_input_tokens,
-            "total_tokens": self.total_tokens, "cost_usd": round(self.cost_usd, 6),
+            "total_tokens": self.total_tokens, "cost_usd": round(float(self._cost_decimal), 6),
             "unpriced_calls": self.unpriced_calls, "calls": self.calls, "models": self.models,
             "prices_per_mtok": self.prices,
         }
@@ -312,12 +337,55 @@ class Budget:
     max_total_tokens: int = 150_000
     max_cost_usd: float = 1.00
     usage: Usage = field(default_factory=Usage)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
     def check(self) -> None:
-        if self.usage.total_tokens >= self.max_total_tokens:
-            raise BudgetExhausted(f"token budget {self.max_total_tokens} used ({self.usage.total_tokens})")
-        if self.usage.cost_usd >= self.max_cost_usd:
-            raise BudgetExhausted(f"cost budget ${self.max_cost_usd:.2f} used (${self.usage.cost_usd:.4f})")
+        with self._lock:
+            if self.usage.total_tokens >= self.max_total_tokens:
+                raise BudgetExhausted(f"token budget {self.max_total_tokens} used ({self.usage.total_tokens})")
+            if self.usage.cost_usd >= self.max_cost_usd:
+                raise BudgetExhausted(f"cost budget ${self.max_cost_usd:.2f} used (${self.usage.cost_usd:.4f})")
+
+    def record(self, turn: Turn) -> None:
+        with self._lock:
+            self.usage.add(turn)
+
+
+# -- retry helper for transient provider failures ----------------------------------------------------
+
+_RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    status = getattr(exc, "status_code", None)
+    if status in _RETRYABLE_STATUS:
+        return True
+    name = type(exc).__name__
+    return any(k in name for k in ("RateLimit", "Timeout", "Connection", "Overloaded", "InternalServer"))
+
+
+def _retry_delay(attempt: int, base: float = 0.5, cap: float = 8.0) -> float:
+    return min(cap, base * (2 ** attempt)) * (0.5 + random.random() * 0.5)
+
+
+def _call_with_retry(fn, api_errors: tuple, max_retries: int = 3):
+    for attempt in range(max_retries + 1):
+        try:
+            return fn()
+        except api_errors as exc:
+            if attempt >= max_retries or not _is_retryable(exc):
+                raise
+            time.sleep(_retry_delay(attempt))
+
+
+async def _acall_with_retry(fn, api_errors: tuple, max_retries: int = 3):
+    for attempt in range(max_retries + 1):
+        try:
+            return await fn()
+        except api_errors as exc:
+            if attempt >= max_retries or not _is_retryable(exc):
+                raise
+            await asyncio.sleep(_retry_delay(attempt))
 
 
 # -- LLM clients: request in, raw response dict out ---------------------------------------------------
@@ -328,11 +396,13 @@ class LiveAnthropicLLM:
 
     provider = "anthropic"
 
-    def __init__(self, model: str, effort: str = "high", max_tokens: int = 16000, fallbacks: bool = True):
+    def __init__(self, model: str, effort: str = "high", max_tokens: int = 16000, fallbacks: bool = True,
+                 timeout: float = 60.0, max_retries: int = 3):
         import anthropic
 
-        self.client = anthropic.Anthropic()
+        self.client = anthropic.Anthropic(timeout=timeout, max_retries=0)
         self.model, self.effort, self.max_tokens, self.fallbacks = model, effort, max_tokens, fallbacks
+        self.timeout, self.max_retries = timeout, max_retries
         self.api_errors = (anthropic.APIError,)
 
     def describe(self) -> dict:
@@ -344,9 +414,13 @@ class LiveAnthropicLLM:
         if self.fallbacks:
             # On a safety decline the API reruns the request on a fallback model.
             kwargs = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
-        response = self.client.beta.messages.create(
-            model=self.model, max_tokens=self.max_tokens, output_config={"effort": self.effort},
-            cache_control={"type": "ephemeral"}, **request, **kwargs,
+        response = _call_with_retry(
+            lambda: self.client.beta.messages.create(
+                model=self.model, max_tokens=self.max_tokens, output_config={"effort": self.effort},
+                cache_control={"type": "ephemeral"}, **request, **kwargs,
+            ),
+            self.api_errors,
+            self.max_retries,
         )
         return response.to_dict()
 
@@ -356,43 +430,68 @@ class LiveAnthropicLLM:
 
         loop = asyncio.get_running_loop()
         if getattr(self, "_aloop", None) is not loop:
-            self._aclient, self._aloop = anthropic.AsyncAnthropic(), loop
+            self._aclient = anthropic.AsyncAnthropic(timeout=self.timeout, max_retries=0)
+            self._aloop = loop
         kwargs = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if self.fallbacks else {}
-        response = await self._aclient.beta.messages.create(
-            model=self.model, max_tokens=self.max_tokens, output_config={"effort": self.effort},
-            cache_control={"type": "ephemeral"}, **request, **kwargs,
+        response = await _acall_with_retry(
+            lambda: self._aclient.beta.messages.create(
+                model=self.model, max_tokens=self.max_tokens, output_config={"effort": self.effort},
+                cache_control={"type": "ephemeral"}, **request, **kwargs,
+            ),
+            self.api_errors,
+            self.max_retries,
         )
         return response.to_dict()
+
+    async def aclose(self) -> None:
+        aclient = getattr(self, "_aclient", None)
+        if aclient is not None:
+            await aclient.close()
+            self._aclient = None
+            self._aloop = None
 
 
 class LiveOpenAILLM:
     """OpenAI via the Responses API (default) or Chat Completions. Credentials: OPENAI_API_KEY."""
 
     def __init__(self, model: str, api: str = "responses", max_output_tokens: int = 16000,
-                 reasoning_effort: str | None = None):
+                 reasoning_effort: str | None = None, store: bool = False,
+                 timeout: float = 60.0, max_retries: int = 3):
         import openai
 
         if api not in ("responses", "chat"):
             raise ValueError("api must be 'responses' or 'chat'")
-        self.client = openai.OpenAI()
+        self.client = openai.OpenAI(timeout=timeout, max_retries=0)
         self.provider = "openai" if api == "responses" else "openai-chat"
         self.model, self.api = model, api
         self.max_output_tokens, self.reasoning_effort = max_output_tokens, reasoning_effort
+        self.store, self.timeout, self.max_retries = store, timeout, max_retries
         self.api_errors = (openai.APIError,)
 
     def describe(self) -> dict:
         return {"provider": self.provider, "mode": "live", "model": self.model, "api": self.api,
-                "max_output_tokens": self.max_output_tokens, "reasoning_effort": self.reasoning_effort}
+                "max_output_tokens": self.max_output_tokens, "reasoning_effort": self.reasoning_effort,
+                "store": self.store if self.api == "responses" else None}
 
     def create(self, request: dict) -> dict:
         if self.api == "responses":
-            kwargs = {"reasoning": {"effort": self.reasoning_effort}} if self.reasoning_effort else {}
-            response = self.client.responses.create(
-                model=self.model, max_output_tokens=self.max_output_tokens, **request, **kwargs)
+            kwargs = {"store": self.store}
+            if self.reasoning_effort:
+                kwargs["reasoning"] = {"effort": self.reasoning_effort}
+            response = _call_with_retry(
+                lambda: self.client.responses.create(
+                    model=self.model, max_output_tokens=self.max_output_tokens, **request, **kwargs),
+                self.api_errors,
+                self.max_retries,
+            )
         else:
             kwargs = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
-            response = self.client.chat.completions.create(
-                model=self.model, max_completion_tokens=self.max_output_tokens, **request, **kwargs)
+            response = _call_with_retry(
+                lambda: self.client.chat.completions.create(
+                    model=self.model, max_completion_tokens=self.max_output_tokens, **request, **kwargs),
+                self.api_errors,
+                self.max_retries,
+            )
         return response.model_dump(mode="json", exclude_none=True)
 
     async def acreate(self, request: dict) -> dict:
@@ -401,16 +500,34 @@ class LiveOpenAILLM:
 
         loop = asyncio.get_running_loop()
         if getattr(self, "_aloop", None) is not loop:
-            self._aclient, self._aloop = openai.AsyncOpenAI(), loop
+            self._aclient = openai.AsyncOpenAI(timeout=self.timeout, max_retries=0)
+            self._aloop = loop
         if self.api == "responses":
-            kwargs = {"reasoning": {"effort": self.reasoning_effort}} if self.reasoning_effort else {}
-            response = await self._aclient.responses.create(
-                model=self.model, max_output_tokens=self.max_output_tokens, **request, **kwargs)
+            kwargs = {"store": self.store}
+            if self.reasoning_effort:
+                kwargs["reasoning"] = {"effort": self.reasoning_effort}
+            response = await _acall_with_retry(
+                lambda: self._aclient.responses.create(
+                    model=self.model, max_output_tokens=self.max_output_tokens, **request, **kwargs),
+                self.api_errors,
+                self.max_retries,
+            )
         else:
             kwargs = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
-            response = await self._aclient.chat.completions.create(
-                model=self.model, max_completion_tokens=self.max_output_tokens, **request, **kwargs)
+            response = await _acall_with_retry(
+                lambda: self._aclient.chat.completions.create(
+                    model=self.model, max_completion_tokens=self.max_output_tokens, **request, **kwargs),
+                self.api_errors,
+                self.max_retries,
+            )
         return response.model_dump(mode="json", exclude_none=True)
+
+    async def aclose(self) -> None:
+        aclient = getattr(self, "_aclient", None)
+        if aclient is not None:
+            await aclient.close()
+            self._aclient = None
+            self._aloop = None
 
 
 class ReplayLLM:

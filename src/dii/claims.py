@@ -10,7 +10,7 @@ from accepted claims only.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from dii.evidence import Evidence
 
@@ -241,7 +241,9 @@ def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot
     verdicts: list[Verdict] = []
     explained_stages: set[str] = set()
 
-    for claim in report.claims:
+    for raw_claim in report.claims:
+        claim = replace(raw_claim, evidence_ids=list(raw_claim.evidence_ids),
+                        compatible_explanations=list(raw_claim.compatible_explanations))
         try:
             _need(not report_errors, "report is not bound to this case/run/snapshot/metric/periods")
             _need(claim.claim_type in CLAIM_TYPES, f"unknown claim_type {claim.claim_type}")
@@ -265,7 +267,9 @@ def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot
                 explained_stages.add(claim.stage)
             verdicts.append(Verdict(claim, True, [], proof))
         except _Reject as e:
-            verdicts.append(Verdict(claim, False, [str(e)]))
+            verdicts.append(Verdict(replace(raw_claim, evidence_ids=list(raw_claim.evidence_ids),
+                                            compatible_explanations=list(raw_claim.compatible_explanations)),
+                                    False, [str(e)]))
 
     explained = sum(v.claim.amount_cents for v in verdicts if v.accepted and v.claim.claim_type in EXPLAINING)
     unexplained = report.delta_cents - explained
@@ -327,6 +331,8 @@ def render(ev: Evaluation, alert: dict) -> str:
                 f"{c.missing_observation}. Παραμένουν συμβατά: {', '.join(c.compatible_explanations)}."
             )
     rejected = len(ev.verdicts) - len(ev.accepted)
-    if rejected:
+    if rejected == 1:
+        lines.append("(1 ισχυρισμός απορρίφθηκε από τον αξιολογητή και δεν περιλαμβάνεται.)")
+    elif rejected:
         lines.append(f"({rejected} ισχυρισμοί απορρίφθηκαν από τον αξιολογητή και δεν περιλαμβάνονται.)")
     return "\n".join(lines)

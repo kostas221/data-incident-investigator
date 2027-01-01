@@ -170,8 +170,26 @@ def _describe_error(e: BaseException) -> str:
         x = x.__cause__ or x.__context__
     # Errors about the Authorization header quote the key itself; it must never reach logs or run.json.
     text = " | ".join(parts)
-    text = re.sub(r"(Bearer\s+)[^\s'\"|]+", r"\1<redacted>", text)
-    return re.sub(r"\b(sk-|sk_)[A-Za-z0-9_\-]{4,}", r"\1<redacted>", text)
+    text = re.sub(r"(Bearer\s+)[^\s'\"|]+", r"\1<redacted>", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b(sk-|sk_|AIza|AKIA)[A-Za-z0-9_\-]{4,}", r"\1<redacted>", text)
+    text = re.sub(
+        r"((?:x-api-key|api[_-]?key|authorization|access[_-]?token)\s*[:=]\s*['\"]?)[^\s'\",}|]+",
+        r"\1<redacted>",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text
+
+
+def _validate_evidence_ids(claims: list[Claim], known_ids: set[str]) -> None:
+    """Catch typos in evidence IDs before closing the investigation so the model can correct them."""
+    unknown = sorted({eid for c in claims for eid in c.evidence_ids if eid not in known_ids})
+    if unknown:
+        sample = ", ".join(sorted(known_ids)) if known_ids else "(none)"
+        raise ValueError(
+            f"unknown evidence_id(s): {', '.join(unknown)}. "
+            f"Copy exact IDs from your tool results (known: {sample})."
+        )
 
 
 def _content(out) -> str:
@@ -201,11 +219,11 @@ def run_single_agent(inv: Investigation, llm, budget: Budget, max_turns: int = 2
             break
         turn = chat.parse(raw)
         run.turns += 1
-        budget.usage.add(turn)
+        budget.record(turn)
         record = {"response": raw, "tool_results": []}
         run.transcript.append(record)
 
-        if turn.stop in ("refusal", "max_tokens"):
+        if turn.stop in ("refusal", "max_tokens", "api_error"):
             run.stop, run.stop_detail = turn.stop, turn.stop_detail
             break
         chat.add_assistant(raw)
@@ -231,6 +249,7 @@ def run_single_agent(inv: Investigation, llm, budget: Budget, max_turns: int = 2
                     continue
                 try:
                     claims = _parse_claims(tc.input)
+                    _validate_evidence_ids(claims, set(inv.evidence))
                 except ValueError as e:
                     results.append(ToolResult(tc.id, f"Invalid report: {e}. Fix it and call submit_report again.",
                                               True))

@@ -114,25 +114,81 @@ def decode_param(p: dict):
     return date.fromisoformat(p["value"]) if p["type"] == "date" else p["value"]
 
 
+def safe_resolve(base: Path, rel_path: str | Path) -> Path:
+    """Resolve `rel_path` under `base`, rejecting path traversal outside `base`."""
+    base_resolved = base.resolve()
+    target = (base_resolved / rel_path).resolve()
+    if not target.is_relative_to(base_resolved):
+        raise ValueError(f"path {rel_path!r} escapes {base}")
+    return target
+
+
+def _strip_sql_comments(sql: str) -> str:
+    """Remove `--` line comments and `/* ... */` block comments without touching string literals."""
+    return re.sub(r"'(?:''|[^'])*'|/\*[\s\S]*?\*/|--[^\r\n]*",
+                  lambda m: m.group(0) if m.group(0).startswith("'") else " ", sql)
+
+
 def _normalize_sql_lines(sql: str) -> list[str]:
+    """Normalize SQL into clause-tagged lines so `WHERE ... AND` is not mistaken for `JOIN ... AND`."""
+    cleaned = _strip_sql_comments(sql)
+    # Break before major SQL clause keywords when a query is written on fewer lines.
+    cleaned = re.sub(
+        r"\b((?:inner|left|right|full|cross)(?:\s+outer)?\s+join|join|where|group\s+by|having|order\s+by|qualify|union|select|from)\b",
+        r"\n\1",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     lines = []
-    for line in sql.splitlines():
-        line = re.sub(r"\s+", " ", line.split("--", 1)[0]).strip().lower().rstrip(",")
+    for line in cleaned.splitlines():
+        line = re.sub(r"\s+", " ", line).strip().lower().rstrip(",")
         if line:
             lines.append(line)
     return lines
 
 
-_JOIN_LINE = re.compile(r"^((inner|left|right|full|cross)( outer)? )?join |^on |^and ")
+_JOIN_START = re.compile(r"^((inner|left|right|full|cross)( outer)? )?join ")
+_NON_JOIN_CLAUSE = re.compile(r"^(select|from|where|group by|having|order by|qualify|limit|union|with)\b")
+
+
+def _join_only_diff(before_lines: list[str], after_lines: list[str], changed: list[str]) -> bool:
+    """True only if every changed line is inside a JOIN/ON clause (never WHERE/HAVING/SELECT)."""
+    if not changed:
+        return False
+
+    def tag_clauses(lines: list[str]) -> list[tuple[str, bool]]:
+        in_join = False
+        tagged = []
+        for line in lines:
+            if _JOIN_START.match(line):
+                in_join = True
+            elif _NON_JOIN_CLAUSE.match(line):
+                in_join = False
+            tagged.append((line, in_join))
+        return tagged
+
+    in_join_lines = {line for line, flag in tag_clauses(before_lines) + tag_clauses(after_lines) if flag}
+    non_join_lines = {line for line, flag in tag_clauses(before_lines) + tag_clauses(after_lines) if not flag}
+    for d in changed:
+        line = d[2:]
+        if _JOIN_START.match(line):
+            continue
+        if line in non_join_lines or line not in in_join_lines:
+            return False
+        if not (line.startswith("on ") or line.startswith("and ") or line.startswith("or ")):
+            return False
+    return True
 
 
 def sql_diff(before: str, after: str) -> dict:
     """Changed lines between two model versions, and whether only join conditions changed."""
+    before_lines = _normalize_sql_lines(before)
+    after_lines = _normalize_sql_lines(after)
     changed = [
-        d for d in difflib.ndiff(_normalize_sql_lines(before), _normalize_sql_lines(after))
+        d for d in difflib.ndiff(before_lines, after_lines)
         if d[:2] in ("- ", "+ ")
     ]
-    join_only = bool(changed) and all(_JOIN_LINE.match(d[2:]) for d in changed)
+    join_only = _join_only_diff(before_lines, after_lines, changed)
     unified = "".join(difflib.unified_diff(
         before.splitlines(keepends=True), after.splitlines(keepends=True), "before", "after"))
     return {"changed_lines": changed, "join_only": join_only, "unified_diff": unified}
@@ -144,7 +200,7 @@ class Investigation:
     def __init__(self, case_dir: Path | str):
         self.case_dir = Path(case_dir)
         self.case = json.loads((self.case_dir / "case.json").read_text(encoding="utf-8"))
-        self.snapshot_path = self.case_dir / self.case["snapshot"]
+        self.snapshot_path = safe_resolve(self.case_dir, self.case["snapshot"])
         self.snapshot_sha256 = sha256_file(self.snapshot_path)
         self.evidence: dict[str, Evidence] = {}
         self._con_cm = None
@@ -187,20 +243,26 @@ class Investigation:
         )
 
     def _q(self, ev: Evidence, sql: str, params: list | None = None) -> list[tuple]:
-        """Execute and record one statement: SQL, typed params, columns and returned rows."""
+        """Execute and record one statement on an isolated cursor: SQL, typed params, columns and rows."""
         params = params or []
-        cur = self.con.execute(sql, params)
-        rows = cur.fetchall()
+        cur = self.con.cursor()
+        try:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+            columns = [d[0] for d in cur.description]
+        finally:
+            cur.close()
         ev.queries.append({
             "sql": sql,
             "params": [encode_param(p) for p in params],
-            "columns": [d[0] for d in cur.description],
+            "columns": columns,
             "rows": [to_jsonable(list(r)) for r in rows],
         })
         return rows
 
     def _read(self, ev: Evidence, rel_path: str) -> str:
-        data = (self.case_dir / rel_path).read_bytes()
+        path = safe_resolve(self.case_dir, rel_path)
+        data = path.read_bytes()
         ev.inputs.append({"path": rel_path, "sha256": sha256_bytes(data)})
         return data.decode("utf-8")
 
@@ -333,10 +395,12 @@ class Investigation:
                 ev, f"{dropped_cte}\nselect {key} from dropped order by {key} limit {DROPPED_SAMPLE}", [day])]
             dup_rows, dup_cents = self._q(
                 ev,
-                f"select coalesce(sum(n - 1), 0), coalesce(sum((n - 1) * net_cents), 0) from ("
-                f"select {key}, count(*) as n, min(net_cents) as net_cents from main.{model}"
-                f" where business_date = ? group by {key} having count(*) > 1)",
-                [day],
+                f"select coalesce(sum(d.n - 1), 0), coalesce(sum(d.sum_net - coalesce(u.net_cents, d.min_net)), 0) from ("
+                f"select {key}, count(*) as n, sum(net_cents) as sum_net, min(net_cents) as min_net from main.{model}"
+                f" where business_date = ? group by {key} having count(*) > 1) as d"
+                f" left join (select {key}, sum(net_cents) as net_cents from {spec['upstream']}"
+                f" where business_date = ? group by {key}) as u on u.{key} = d.{key}",
+                [day, day],
             )[0]
             ev.result = {
                 "upstream_cents": up["cents"], "upstream_rows": up["rows"],

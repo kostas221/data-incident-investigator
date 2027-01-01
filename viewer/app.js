@@ -3,11 +3,11 @@
   const select = document.getElementById("run-select");
   const app = document.getElementById("app");
 
-  function fmtEur(cents) {
+  function fmtEur(cents, signed = false) {
     if (cents === null || cents === undefined) return "n/a";
-    const sign = cents < 0 ? "-" : "";
+    const sign = cents < 0 ? "-" : (signed && cents > 0 ? "+" : "");
     const abs = Math.abs(cents) / 100;
-    return sign + "€" + abs.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+    return sign + "€" + abs.toLocaleString("el-GR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
   function esc(str) {
@@ -40,10 +40,12 @@
     if (isTeam) {
       const assignEvt = run.trace.find((e) => e.event === "assign");
       const recheckEvt = run.trace.find((e) => e.event === "recheck");
+      const r1Count = assignEvt && Array.isArray(assignEvt.tasks) ? assignEvt.tasks.length : 0;
+      const r1Label = r1Count > 1 ? `Parallel Round 1 (${r1Count} workers)` : r1Count === 1 ? "Single-worker Round 1" : "Fixed assignment";
       lanesHtml = `
         <div class="lane">
           <div class="lane-title"><span>Orchestrator</span><span class="badge badge-arch">No Data Tools</span></div>
-          <div class="lane-meta">Rounds: <strong>${esc(run.rounds)}</strong> · Parallel Round 1 Fan-Out · Recheck: <strong>${recheckEvt ? "Yes" : "No"}</strong></div>
+          <div class="lane-meta">Rounds: <strong>${esc(run.rounds)}</strong> · ${esc(r1Label)} · Recheck: <strong>${recheckEvt ? "Yes" : "No"}</strong></div>
           <p class="desc">${esc(assignEvt ? assignEvt.reason : "Fixed assignment")}</p>
         </div>
         ${run.findings.map((f) => `
@@ -101,7 +103,7 @@
         <td><span class="badge ${v.accepted ? "badge-pass" : "badge-fail"}">${v.accepted ? "accepted" : "rejected"}</span></td>
         <td><code>${esc(v.claim.claim_type)}</code></td>
         <td><code>${esc(v.claim.stage)}</code></td>
-        <td><strong>${fmtEur(v.claim.amount_cents)}</strong></td>
+        <td><strong>${fmtEur(v.claim.amount_cents, true)}</strong></td>
         <td>${esc(v.reason || "")}${v.claim.missing_observation ? `<br/><code>missing: ${esc(v.claim.missing_observation)}</code>` : ""}</td>
         <td>${(v.claim.evidence_ids || []).map((id) => `<span class="ev-pill">${esc(id)}</span>`).join("")}</td>
       </tr>
@@ -121,9 +123,11 @@
     `).join("");
 
     // Side-by-side comparison notice for case_004
+    const pairRuns = data.runs.filter((r) => r.case_id === "case_004");
+    const pairModels = [...new Set(pairRuns.map((r) => r.model).filter(Boolean))].join(", ") || "recorded";
     const pairHtml = run.case_id === "case_004" ? `
       <section class="card">
-        <h2>Case 004 Direct Comparison (Measured Live Runs · gpt-6-luna)</h2>
+        <h2>Case 004 Direct Comparison (Measured Live Runs · ${esc(pairModels)})</h2>
         <table>
           <thead><tr><th>Architecture</th><th>Success</th><th>Diagnosis</th><th>Tokens</th><th>Cost (USD)</th><th>LLM Calls</th><th>Rounds</th></tr></thead>
           <tbody>
@@ -164,12 +168,12 @@
         </div>
         <div class="kpi">
           <div class="kpi-label">Total Discrepancy</div>
-          <div class="kpi-val">${fmtEur(ev.delta_cents)}</div>
+          <div class="kpi-val">${fmtEur(ev.delta_cents, true)}</div>
           <div class="kpi-sub">Status: ${esc(ev.status)}</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Explained / Unexplained</div>
-          <div class="kpi-val">${fmtEur(ev.explained_cents)} / ${fmtEur(ev.unexplained_cents)}</div>
+          <div class="kpi-val">${fmtEur(ev.explained_cents, true)} / ${fmtEur(ev.unexplained_cents, true)}</div>
           <div class="kpi-sub">Amount error: ${fmtEur(g.amount_error_cents)}</div>
         </div>
         <div class="kpi">
