@@ -70,7 +70,10 @@ def test_duckdb_adapter_readonly_and_dbt_v2_lineage(tmp_path):
     assert full_info["columns"]["net_cents"]["lineage"] == ["model.dii.stg_orders.net_cents"]
 
 
-def test_postgres_adapter_explains_missing_optional_extra():
+def test_postgres_adapter_explains_missing_optional_extra(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "psycopg", None)
     with pytest.raises(RuntimeError, match="extra postgres"):
         PostgresAdapter("postgresql://localhost/nonexistent")
 
