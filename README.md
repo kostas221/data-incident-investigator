@@ -13,7 +13,7 @@
 > - **LLM comparison (`single`, 3 attempts each, `store=False`):** **`gpt-6.1-terra`** hit **18/18 (`pass³ = 1.00`, `$0.0054/run`)** vs **`gpt-6-luna`** **16/18 (`pass³ = 0.67`, `$0.0009/run`)**. Recommended production design: **`--arch hybrid` (deterministic → `gpt-6.1-terra` fallback)**.
 > - **Multi-agent dev benchmark (72 live runs):** `single` **24/24** vs `fixed` **23/24** vs `team` **23/24** (`2.8×` more expensive). Live evals caught 2 real prompt-vs-evaluator drift bugs and 1 code bug (`checks.py:34`).
 
-[Interactive Execution Viewer](viewer/index.html) *(enable GitHub Pages on `main` for a live URL)* · [Offline example](#offline) · [72 dev measurements](benchmarks/dev.json) · [Evidence rules](docs/evidence_rules.md) · [Security](SECURITY.md)
+[Live Execution Viewer](https://kostas221.github.io/data-incident-investigator/) · [Offline example](#offline) · [72 dev measurements](benchmarks/dev.json) · [Evidence rules](docs/evidence_rules.md) · [Security](SECURITY.md)
 
 ![Recorded investigation](docs/viewer.png)
 
