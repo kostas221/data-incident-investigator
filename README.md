@@ -1,12 +1,19 @@
 # Data Incident Investigator
 
-[Offline checks and replay](#offline)
+[![Offline checks](https://github.com/kostas221/data-incident-investigator/actions/workflows/ci.yml/badge.svg)](https://github.com/kostas221/data-incident-investigator/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+![Tests](https://img.shields.io/badge/tests-143%2B%20passing-brightgreen)
+![MCP](https://img.shields.io/badge/MCP-2026--07--28-informational)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-**Revenue fell from €100,000 to €82,000. Which part of the drop is real?** In this synthetic incident, source totals fell €7,000 and a changed SQL join accounts for another €11,000. A LangGraph orchestrator follows a data worker's finding by dispatching a pipeline worker. Python checks the evidence and calculates the accepted amounts using DuckDB and dbt snapshots.
+**Revenue fell from €100,000 to €82,000. Which part of the drop is real?** In this synthetic incident, source totals fell €7,000 and a changed SQL join accounts for another €11,000. Python verifies every piece of evidence and calculates every euro using DuckDB, dbt v2, and `sqlglot` AST diffing — **never the LLM**.
 
-**What did multiple agents buy?** The single agent passed 24/24 attempts, compared with 23/24 for each team. The dynamic team cost about 2.8 times as much per attempt. These repeated trials on eight development incidents do not establish which design generalizes best.
+> **TL;DR (measured, 2027-01-01):**
+> - **Deterministic baseline:** **6/6** (`100%`) at **`$0.0000`**, **`0.22s`** on the 6 new fault families (`case_101`–`case_106`).
+> - **LLM comparison (`single`, 3 attempts each, `store=False`):** **`gpt-6.1-terra`** hit **18/18 (`pass³ = 1.00`, `$0.0054/run`)** vs **`gpt-6-luna`** **16/18 (`pass³ = 0.67`, `$0.0009/run`)**. Recommended production design: **`--arch hybrid` (deterministic → `gpt-6.1-terra` fallback)**.
+> - **Multi-agent dev benchmark (72 live runs):** `single` **24/24** vs `fixed` **23/24** vs `team` **23/24** (`2.8×` more expensive). Live evals caught 2 real prompt-vs-evaluator drift bugs and 1 code bug (`checks.py:34`).
 
-[Offline example](#offline) · [All 72 measurements](benchmarks/dev.json) · [Evidence rules](docs/evidence_rules.md)
+[Interactive Execution Viewer](viewer/index.html) *(enable GitHub Pages on `main` for a live URL)* · [Offline example](#offline) · [72 dev measurements](benchmarks/dev.json) · [Evidence rules](docs/evidence_rules.md) · [Security](SECURITY.md)
 
 ![Recorded investigation](docs/viewer.png)
 
@@ -148,7 +155,7 @@ After adding `stg_status_filter_bug`, `stg_timezone_dst_bug`, `where_filter_regr
 
 ### 5c. Production Platform Layer (Phase 4)
 
-- **Adapters & dbt v2:** `src/dii/adapters/` (`IncidentConfig`, `DuckDBAdapter`, optional `PostgresAdapter`, `MetricContract`, `dbt_v2_column_lineage`).
+- **Adapters & dbt v2:** `src/dii/adapters/` (`IncidentConfig`, `DuckDBAdapter`, optional `PostgresAdapter`, `MetricContract`, `dbt_v2_column_lineage`). `PostgresAdapter` and `AsyncPostgresSaver` are verified live against **`postgres:17-alpine`** (`tests/test_postgres_integration.py`, opt-in via `DII_TEST_POSTGRES_DSN`).
 - **Observability & Routing:** OpenTelemetry GenAI spans (`src/dii/telemetry.py`, `gen_ai.invoke_agent`, `gen_ai.execute_tool`), deterministic owner routing (`src/dii/routing.py`), and durable execution helpers (`src/dii/durable.py`).
 - **Stateless Streamable HTTP MCP (`2026-07-28`) & ASGI 3.0 Service:** `dii-mcp` (`src/dii/mcp_server.py`) and `src/dii/service.py` with hostname-safe `Origin` checks, 1 MiB body limits, OAuth 2.1 / `RFC 9728` / `RFC 8707`, fail-closed HMAC webhooks, and hash-chained `audit.jsonl`.
 - **Container verified:** `docker build` + live smoke test on Docker `29.8.0` (`uid=1000(dii)`, `HEALTHCHECK`, `401`/`403`/`200` MCP checks, Linux replay identical to recording). See `Dockerfile`, `docker-compose.yml`, `SECURITY.md`, and `LICENSE`.
