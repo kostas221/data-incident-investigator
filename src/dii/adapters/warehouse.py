@@ -30,6 +30,8 @@ class DuckDBAdapter:
         self._con = self._cm.__enter__()
 
     def query(self, sql: str, params: list[Any] | None = None) -> tuple[list[str], list[tuple]]:
+        if self._con is None:
+            raise RuntimeError("DuckDBAdapter is closed")
         cur = self._con.cursor()
         try:
             cur.execute(sql, params or [])

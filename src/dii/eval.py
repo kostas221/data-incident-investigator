@@ -520,7 +520,7 @@ def main(argv: list[str] | None = None) -> None:
         print(f"== replay of {src.name}: {len(plan)} recorded runs, no API calls")
         rows = execute(plan, lambda spec, arch, attempt: _replay_llms(transcripts[(spec["case_id"], arch, attempt)], arch),
                        out, args, meta_src.get("prices_per_mtok"), meta)
-        same = sum(1 for a, b in zip(old_rows, rows) if (a["success"], a["amount_error_cents"]) == (b["success"], b["amount_error_cents"]))
+        same = sum(1 for a, b in zip(old_rows, rows, strict=True) if (a["success"], a["amount_error_cents"]) == (b["success"], b["amount_error_cents"]))
         print(f"   reproduced {same}/{len(old_rows)} recorded outcomes")
         meta["reproduced"] = f"{same}/{len(old_rows)}"
 

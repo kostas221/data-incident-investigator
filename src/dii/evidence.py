@@ -273,6 +273,8 @@ class Investigation:
 
     def _q(self, ev: Evidence, sql: str, params: list | None = None) -> list[tuple]:
         """Execute and record one statement on an isolated cursor: SQL, typed params, columns and rows."""
+        if self.con is None:
+            raise RuntimeError("Investigation is not open (use `with Investigation(...) as inv:`)")
         params = params or []
         cur = self.con.cursor()
         try:
@@ -420,17 +422,18 @@ class Investigation:
             if model not in JOINS:
                 raise ValueError(f"no join specification for {model}; known: {sorted(JOINS)}")
             spec, key = JOINS[model], JOINS[model]["row_key"]
+            measure = MODEL_MEASURES.get(model, "net_cents")
             day = date.fromisoformat(period)
-            up = self._sum_rows(ev, spec["upstream"], "net_cents", day)
+            up = self._sum_rows(ev, spec["upstream"], measure, day)
             if up["rows"] == 0:
                 raise NoData(f"upstream rows ({spec['upstream']}) for business_date {period}")
-            down = self._sum_rows(ev, f"main.{model}", "net_cents", day)
+            down = self._sum_rows(ev, f"main.{model}", measure, day)
             dropped_cte = (
                 f"with dropped as (select u.* from {spec['upstream']} as u where u.business_date = ?"
                 f" and not exists (select 1 from main.{model} as m where m.{key} = u.{key}))"
             )
             kept = ",\n  ".join(
-                f"coalesce(sum(case when k_{k}.{k} is not null then d.net_cents end), 0) as kept_by_{k}"
+                f"coalesce(sum(case when k_{k}.{k} is not null then d.{measure} end), 0) as kept_by_{k}"
                 for k in spec["keys"]
             )
             key_joins = "\n".join(
@@ -439,7 +442,7 @@ class Investigation:
             )
             row = self._q(
                 ev,
-                f"{dropped_cte}\nselect count(*) as dropped_count, coalesce(sum(d.net_cents), 0) as dropped_cents,"
+                f"{dropped_cte}\nselect count(*) as dropped_count, coalesce(sum(d.{measure}), 0) as dropped_cents,"
                 f"\n  {kept}\nfrom dropped as d\n{key_joins}",
                 [day],
             )[0]
@@ -448,9 +451,9 @@ class Investigation:
             dup_rows, dup_cents = self._q(
                 ev,
                 f"select coalesce(sum(d.n - 1), 0), coalesce(sum(d.sum_net - coalesce(u.net_cents, d.min_net)), 0) from ("
-                f"select {key}, count(*) as n, sum(net_cents) as sum_net, min(net_cents) as min_net from main.{model}"
+                f"select {key}, count(*) as n, sum({measure}) as sum_net, min({measure}) as min_net from main.{model}"
                 f" where business_date = ? group by {key} having count(*) > 1) as d"
-                f" left join (select {key}, sum(net_cents) as net_cents from {spec['upstream']}"
+                f" left join (select {key}, sum({measure}) as net_cents from {spec['upstream']}"
                 f" where business_date = ? group by {key}) as u on u.{key} = d.{key}",
                 [day, day],
             )[0]
@@ -458,7 +461,7 @@ class Investigation:
                 "upstream_cents": up["cents"], "upstream_rows": up["rows"],
                 "downstream_cents": down["cents"], "downstream_rows": down["rows"],
                 "dropped_count": row[0], "dropped_cents": row[1],
-                "kept_by_key_cents": dict(zip(spec["keys"], row[2:])),
+                "kept_by_key_cents": dict(zip(spec["keys"], row[2:], strict=True)),
                 "dropped_sample": sample,
                 "duplicated_rows": dup_rows, "duplicated_cents": dup_cents,
             }
