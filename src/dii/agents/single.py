@@ -63,7 +63,9 @@ load_loss              "loaded"                 check_source_totals for both per
                                                 (control - loaded)
 staging_change         "stg_orders"             inspect_staging for both periods: stg_orders differs from
                                                 raw.orders under the authoritative metric definition;
-                                                amount = change in (stg - raw)
+                                                amount = change in (stg - raw). When staging_change explains
+                                                the source-to-stg gap, do NOT also claim load_loss for the
+                                                same gap (check_source_totals compares against stg_orders).
 pipeline_change        a model name             compare_model_versions on that model for both periods:
                                                 before vs after SQL on the same data differ
 pipeline_join_change   a model name             EITHER get_model_diff showing only the join condition changed
@@ -80,8 +82,11 @@ insufficient_evidence  "loaded"                 check_source_totals where the co
 Claim only causes that explain a non-zero part of the change. A cause you checked and ruled out
 (for example: source and load agree, so there is no load loss) is not a claim: say so in `notes`.
 A claim that explains 0 is rejected.
-Each stage may be explained by at most one claim. The part of the alert that no accepted claim
-explains is reported as unexplained; that is an acceptable outcome when the evidence is missing.
+Each (claim_type, stage) pair may be claimed at most once, and a stage may have at most one SQL-change
+claim (pipeline_change OR pipeline_join_change). Distinct mechanisms on the same model — such as
+join_duplication alongside pipeline_join_change — SHOULD both be submitted as separate claims.
+The part of the alert that no accepted claim explains is reported as unexplained; that is an acceptable
+outcome when the evidence is missing.
 A deployment on the same day is not a cause by itself: only a difference on the same data is.
 Do not state amounts; the code computes them.
 """
