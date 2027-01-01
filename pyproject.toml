@@ -12,6 +12,7 @@ dependencies = [
     # DuckDB's Python client needs IANA zones on Windows (Europe/Athens).
     "langgraph>=1.2.25",
     "openai>=3.61.0",
+    "sqlglot>=30.41.0",
     "tzdata>=2026.6",
 ]
 

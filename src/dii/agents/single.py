@@ -61,6 +61,9 @@ source_change          "source"                 check_source_totals for both per
                                                 separate load_loss); amount = change in the control total
 load_loss              "loaded"                 check_source_totals for both periods; amount = change in
                                                 (control - loaded)
+staging_change         "stg_orders"             inspect_staging for both periods: stg_orders differs from
+                                                raw.orders under the authoritative metric definition;
+                                                amount = change in (stg - raw)
 pipeline_change        a model name             compare_model_versions on that model for both periods:
                                                 before vs after SQL on the same data differ
 pipeline_join_change   a model name             EITHER get_model_diff showing only the join condition changed

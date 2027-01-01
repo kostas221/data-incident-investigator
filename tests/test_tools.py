@@ -35,6 +35,7 @@ def test_every_tool_returns_observation_and_existing_evidence_ids(tools_a):
     calls = {
         "compare_metric": {},
         "check_source_totals": {},
+        "inspect_staging": {},
         "inspect_join": {"model": INT},
         "get_lineage_and_runs": {"model": INT},
         "get_model_diff": {"model": INT},

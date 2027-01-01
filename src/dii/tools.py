@@ -29,6 +29,14 @@ TOOL_SPECS = [
             "periods": {"type": "array", "items": {"type": "string", "format": "date"}}}},
     },
     {
+        "name": "inspect_staging",
+        "description": "Does main.stg_orders match raw.orders under the authoritative metric definition "
+                       "(completed only, net = gross - refund, Europe/Athens date)? Separates staging SQL "
+                       "bugs from upstream load loss.",
+        "input_schema": {"type": "object", "properties": {
+            "periods": {"type": "array", "items": {"type": "string", "format": "date"}}}},
+    },
+    {
         "name": "inspect_join",
         "description": "Which rows did the model's JOIN drop or duplicate, and what are they worth? Also "
                        "shows which candidate join key would have kept the dropped rows.",
@@ -111,6 +119,11 @@ class Toolbox:
     def check_source_totals(self, periods: list[str] | None = None) -> dict:
         evs = [self.inv.source_totals(p) for p in self._periods(periods)]
         return _wrap("check_source_totals", evs, {
+            e.period: {**e.result, "evidence_id": e.evidence_id, "status": e.status} for e in evs})
+
+    def inspect_staging(self, periods: list[str] | None = None) -> dict:
+        evs = [self.inv.staging_reconciliation(p) for p in self._periods(periods)]
+        return _wrap("inspect_staging", evs, {
             e.period: {**e.result, "evidence_id": e.evidence_id, "status": e.status} for e in evs})
 
     def inspect_join(self, model: str, periods: list[str] | None = None) -> dict:
