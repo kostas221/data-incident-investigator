@@ -64,6 +64,7 @@ class Store:
         if postgres:
             self._pool = ConnectionPool(
                 location,
+                check=ConnectionPool.check_connection,
                 min_size=1,
                 max_size=8,
                 open=True,

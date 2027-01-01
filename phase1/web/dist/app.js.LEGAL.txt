@@ -81,6 +81,7 @@ lucide-react/dist/esm/icons/play.js:
 lucide-react/dist/esm/icons/radio.js:
 lucide-react/dist/esm/icons/receipt.js:
 lucide-react/dist/esm/icons/refresh-ccw.js:
+lucide-react/dist/esm/icons/scan-search.js:
 lucide-react/dist/esm/icons/search.js:
 lucide-react/dist/esm/icons/shield-alert.js:
 lucide-react/dist/esm/icons/shield-check.js:

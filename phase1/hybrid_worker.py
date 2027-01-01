@@ -21,6 +21,7 @@ from investigation import route_investigation
 from quality.model_eval import API
 from quality.pilot import key
 from remediation import HERE, prepare, stage
+from run_insights import insights
 from service_store import encode, fingerprint
 
 LIMIT = 60000
@@ -87,6 +88,7 @@ def bundle(job, root):
     evidence["sql"] = {
         v: (root / (v + ".sql")).read_text() for v in ("before", "after")
     }
+    evidence["insights"] = insights(case / "snapshot.duckdb",spec,evidence)
     return (
         case,
         spec,

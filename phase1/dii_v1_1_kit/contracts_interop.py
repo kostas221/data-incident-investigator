@@ -129,6 +129,7 @@ def project_spec_to_odcs(spec: Any) -> dict[str, Any]:
                     {
                         "type": "custom",
                         "engine": "dbt",
+                        "implementation": {"test": {"shop":"assert_store_join_preserves_orders","invoices":"assert_invoice_composite_join_preserves_grain"}.get(project_id, _spec_field(spec,"contract"))},
                         "name": _spec_field(spec, "contract"),
                         "description": (
                             f"Preserve 1 row, {period_col}, and {amount_col} "
@@ -289,7 +290,7 @@ def build_openlineage_column_facet(
         for src in sources:
             if "." in src:
                 tbl, col = src.rsplit(".", 1)
-                input_fields.append({"namespace": namespace, "name": tbl, "field": col})
+                input_fields.append({"namespace": namespace, "name": tbl, "field": col.strip('"')})
         fields[out_col] = {
             "inputFields": input_fields,
             "transformationDescription": "sqlglot_column_lineage",

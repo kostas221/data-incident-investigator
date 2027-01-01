@@ -1,3 +1,4 @@
+import { Insights } from "./Insights";
 import React, { useState } from "react";
 import { ChartNoAxesCombined, Search } from "lucide-react";
 import { human, money } from "../api";
@@ -91,6 +92,7 @@ export function ReportView({ r, report }: { r: Run; report: Report }) {
         </div>
         <Evidence id={r.id} tab={tab} key={tab} />
       </section>
+      <Insights id={r.id} />
     </>
   );
 }

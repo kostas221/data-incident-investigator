@@ -811,3 +811,34 @@ details[open] summary:before {
     top: 18px;
   }
 }
+
+.insights .hint {
+  margin: 16px 0;
+  padding: 14px;
+  background: #f3f5ff;
+  border-left: 3px solid var(--blue);
+  overflow-wrap: anywhere;
+}
+.insights .warn {
+  color: #af3b20;
+}
+.insights .downloads {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+}
+.insights .downloads a {
+  border: 1px solid var(--border);
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.insights table {
+  min-width: 420px;
+}
+.insights td:first-child {
+  max-width: 290px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

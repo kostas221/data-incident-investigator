@@ -7,7 +7,9 @@ test.skip(
   !process.env.DII_MOCK_URL,
   "Requires tests.ui_hybrid server with fake provider",
 );
-test("Hybrid mode, receipts, evidence, sandbox remediation, approval and replay", async ({ page }) => {
+test("Hybrid mode, receipts, evidence, sandbox remediation, approval and replay", async ({
+  page,
+}) => {
   test.setTimeout(150000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -33,6 +35,18 @@ test("Hybrid mode, receipts, evidence, sandbox remediation, approval and replay"
   await expect(
     page.locator("[data-kind=checkpoint_saved]").first(),
   ).toBeVisible();
+  await expect(page.getByText("60 of 788 source rows affected")).toBeVisible();
+  await expect(page.getByText(/QR hint/).first()).toBeVisible();
+  for (const [name, extension] of [
+    ["ODCS", "yaml"],
+    ["OpenLineage", "json"],
+  ]) {
+    const download = page.waitForEvent("download");
+    await page.getByRole("link", { name: new RegExp(name) }).click();
+    expect((await download).suggestedFilename()).toMatch(
+      new RegExp(extension + "$"),
+    );
+  }
   await page.reload();
   await expect(page.locator(".telemetry")).toContainText("$0.000360");
   await expect(page.locator("[data-kind=llm_completed]")).toHaveCount(4);
@@ -47,12 +61,14 @@ test("Hybrid mode, receipts, evidence, sandbox remediation, approval and replay"
   await page.getByRole("button", { name: "Validate correction" }).click();
   await expect(page.getByText("SQL diff")).toBeVisible({ timeout: 105000 });
   await expect(page.getByText("AST · Join.on")).toBeVisible();
-  await expect(
-    page.locator("[data-kind=sandbox_check]").first(),
-  ).toBeVisible();
+  await expect(page.locator("[data-kind=sandbox_check]").first()).toBeVisible();
   await page.getByLabel("Reviewer name").fill("Hybrid UI reviewer");
-  await page.getByRole("button", { name: "Approve correction", exact: true }).click();
-  await page.getByRole("button", { name: "Confirm approval", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Approve correction", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Confirm approval", exact: true })
+    .click();
   const patch = page.waitForEvent("download");
   await page.getByText("Download Git patch").click();
   expect((await patch).suggestedFilename()).toBe("0001-dii.patch");

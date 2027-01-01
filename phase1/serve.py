@@ -11,11 +11,12 @@ from urllib.parse import urlparse
 
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from dii_v1_1_kit import odcs_to_yaml
 from git_export import build_export, verify
 from publication import DraftRequest, destination, enqueue
 from review import Decision, checked, decide
@@ -139,6 +140,36 @@ def create_app(location, postgres=False, workers=1):
     def status(rid: str):
         item = store().read(rid)
         return get_proposal(rid) if item["kind"] == "proposal" else public(item)
+
+    def insights_for(rid):
+        item = store().read(rid)
+        data = item.get("evidence", {})
+        if "insights" not in data:
+            raise HTTPException(404, "No insights recorded for this run")
+        if fingerprint(data) != item.get("evidence_hash"):
+            raise Conflict("Evidence changed")
+        return data["insights"]
+
+    @app.get("/v1/runs/{rid}/insights")
+    def insights(rid: str):
+        data = insights_for(rid)
+        return {k: data[k] for k in ("summary", "join")}
+
+    @app.get("/v1/runs/{rid}/exports/{kind}")
+    def export_evidence(rid: str, kind: Literal["odcs", "openlineage"]):
+        data = insights_for(rid)["exports"][kind]
+        body, mime, ext = (
+            (odcs_to_yaml(data), "application/yaml", "yaml")
+            if kind == "odcs"
+            else (encode(data), "application/json", "json")
+        )
+        return Response(
+            body,
+            media_type=mime,
+            headers={
+                "Content-Disposition": f'attachment; filename="{kind}-{rid}.{ext}"'
+            },
+        )
 
     @app.get("/v1/runs/{rid}/events")
     async def timeline(rid: str, request: Request,

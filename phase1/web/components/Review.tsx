@@ -32,6 +32,29 @@ export function Review({
   const stale = run.state === "stale" || Date.parse(p.expires_at) <= Date.now();
   return (
     <>
+      {p.source && (
+        <section className="panel">
+          <h3>
+            <ShieldCheck />
+            Verified investigation
+          </h3>
+          <p>
+            {p.source.model || human(p.source.mode)} · Run{" "}
+            {p.source.run_id.slice(0, 8)}
+          </p>
+          <div className="meters">
+            <div>
+              Before<b>{money(v.checks[0].cents)}</b>Recorded KPI
+            </div>
+            <div>
+              Corrected<b>{money(v.checks[1].cents)}</b>Sandbox KPI
+            </div>
+            <div>
+              Source change<b>{money(p.source.source_cents, true)}</b>Preserved
+            </div>
+          </div>
+        </section>
+      )}
       <section className="panel">
         <h3>
           <CodeXml /> SQL diff
@@ -74,6 +97,8 @@ export function Review({
             {JSON.stringify(
               {
                 snapshot: p.evidence_refs.snapshot,
+                sandbox: p.sandbox_snapshot_sha256,
+                investigation: p.source,
                 base: p.base_sha,
                 patch: p.patch_hash,
                 tests: p.test_hash,

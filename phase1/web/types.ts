@@ -55,6 +55,15 @@ export type Validation = {
 };
 
 export type Proposal = {
+  source?: {
+    mode: string;
+    run_id: string;
+    model?: string;
+    source_cents: number;
+    report_hash: string;
+    evidence_hash: string;
+  };
+  sandbox_snapshot_sha256?: string;
   id: string;
   sql_diff: string;
   ast_diff?: { node: string; before: string; after: string };

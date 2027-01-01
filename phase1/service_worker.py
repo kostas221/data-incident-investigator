@@ -19,9 +19,13 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
+from psycopg import OperationalError
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
 from investigation import Investigation, offline_provider, route_investigation
 from remediation import HERE, prepare, remediate, stage
+from run_insights import insights
 from service_store import LEASE, LostLease, Store, fingerprint
 
 LOG = logging.getLogger("dii.worker")
@@ -50,9 +54,10 @@ def analyze_incident(incident):
         root = Path(folder)
         preset = incident["preset"]
         project, _ = stage(preset, root)
-        _, evidence, _ = prepare(preset, root, project)
+        spec, evidence, snapshot = prepare(preset, root, project)
         evidence["sql"] = {name: (root / f"{name}.sql").read_text(encoding="utf-8")
                            for name in ("before", "after")}
+        evidence["insights"] = insights(snapshot,spec,evidence)
         return jsonable_encoder(evidence)
 
 
@@ -222,6 +227,11 @@ async def work_once(store, saver):
         await task
     except LostLease:
         pass
+    except (OperationalError, PoolTimeout):
+        if not store.pg:
+            raise
+        # Release by lease expiry. Durable provider slots prevent duplicate sends.
+        raise
     except Exception as exc:  # noqa: BLE001 - record job failure without leaking provider or dbt payloads
         LOG.error("Job %s stopped (%s: %s)", rid, type(exc).__name__, _redact_error(exc))
         with suppress(LostLease):
@@ -235,8 +245,14 @@ async def work_once(store, saver):
 
 async def worker(store, saver):
     while True:
-        if not await work_once(store, saver):
-            await asyncio.sleep(.2)
+        try:
+            if not await work_once(store, saver):
+                await asyncio.sleep(.2)
+        except (OperationalError, PoolTimeout):
+            if not store.pg:
+                raise
+            LOG.warning("PostgreSQL unavailable, retrying worker after backoff")
+            await asyncio.sleep(2)
 
 
 @asynccontextmanager
@@ -252,7 +268,12 @@ async def backend(location, postgres):
                     await saver.setup()
                 finally:
                     await saver.conn.execute("SELECT pg_advisory_unlock(917306)")
-                yield store, saver
+            async with AsyncConnectionPool(
+                location, min_size=1, max_size=4, open=False,
+                check=AsyncConnectionPool.check_connection,
+                kwargs={"autocommit":True,"prepare_threshold":0,"row_factory":dict_row},
+            ) as pool:
+                yield store, AsyncPostgresSaver(pool, serde=serde)
         else:
             async with aiosqlite.connect(str(location) + ".checkpoints") as db:
                 saver = AsyncSqliteSaver(db, serde=serde)
