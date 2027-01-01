@@ -3,8 +3,10 @@ import { Download, ScanSearch } from "lucide-react";
 import { url, human, useLoad } from "../api";
 
 type InsightsData = {
+  exports?: string[];
   summary: {
     total_rows: number;
+    population_rows?: number;
     failing_rows: number;
     predicates: {
       column: string;
@@ -22,6 +24,9 @@ type InsightsData = {
     duplicate_key_groups: number;
     left_null_key_rows: number;
     right_null_key_rows: number;
+    extra_rows?: number;
+    lost_rows?: number;
+    unmatched_left_rows?: number;
     explanation: string;
   };
 };
@@ -45,6 +50,9 @@ export function Insights({ id }: { id: string }) {
       <h2>
         {summary.failing_rows} of {summary.total_rows} source rows affected
       </h2>
+      {summary.population_rows != null && summary.population_rows > summary.total_rows && (
+        <p>Summary covers the first {summary.total_rows} of {summary.population_rows} rows in the selected order.</p>
+      )}
       <p>
         These patterns describe the failing rows. They do not prove causation.
       </p>
@@ -78,12 +86,15 @@ export function Insights({ id }: { id: string }) {
       <h4>Join safety proof · deployed SQL</h4>
       <strong className={join.safe ? "" : "warn"}>{human(join.status)}</strong>
       <p>{join.explanation}</p>
-      <p>
+      {join.status !== "unknown" && <p>
         {join.duplicate_key_groups} duplicate key groups ·{" "}
         {join.left_null_key_rows} left and {join.right_null_key_rows} right null
         keys
-      </p>
-      <p>Uniqueness checks fan-out only. An inner join can still drop rows.</p>
+      </p>}
+      {join.extra_rows != null && (
+        <p>{join.extra_rows} extra rows · {join.lost_rows} lost rows · {join.unmatched_left_rows} unmatched left rows</p>
+      )}
+      {join.status === "unknown" && <p>Patch generation requires manual review for this SQL.</p>}
       {summary.hints.map((h) => (
         <div className="hint" key={h.code}>
           <strong>QR hint · {human(h.code)}</strong>
@@ -96,10 +107,10 @@ export function Insights({ id }: { id: string }) {
           <Download size={15} />
           ODCS · YAML
         </a>
-        <a download href={url(id) + "/exports/openlineage"}>
+        {(!value.exports || value.exports.includes("openlineage")) && <a download href={url(id) + "/exports/openlineage"}>
           <Download size={15} />
           OpenLineage · JSON
-        </a>
+        </a>}
       </div>
     </section>
   );

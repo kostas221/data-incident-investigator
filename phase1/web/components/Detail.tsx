@@ -20,6 +20,7 @@ import { LiveRun, describe } from "./LiveRun";
 const SSE_EVENTS = [
   "llm_reserved",
   "llm_completed",
+  "llm_unconfirmed",
   "tool_read",
   "evidence_handoff",
   "checkpoint_saved",
@@ -223,7 +224,9 @@ export function Detail({ id }: { id: string }) {
           {!live && !report && !r.proposal && (
             <Notice
               text={
-                human(r.state) + " · " + (r.error || "No report was produced.")
+                r.error === "UncertainCharge"
+                  ? "Provider outcome unknown. The cost reservation remains held. Check provider usage for this run before starting a new Live AI investigation."
+                  : human(r.state) + " · " + (r.error || "No report was produced.")
               }
             />
           )}

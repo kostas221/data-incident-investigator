@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from bundle_registry import list_registry_entries
 from dii_v1_1_kit import odcs_to_yaml
 from git_export import build_export, verify
 from publication import DraftRequest, destination, enqueue
@@ -93,6 +94,10 @@ def create_app(location, postgres=False, workers=1):
     def projects():
         return catalog()
 
+    @app.get("/v1/registry")
+    def registry():
+        return list_registry_entries()
+
     @app.post("/v1/incidents", status_code=201)
     def create(body: Incident, key: Key):
         def save():
@@ -125,6 +130,8 @@ def create_app(location, postgres=False, workers=1):
         return dict({k: v for k, v in item.items() if k != "evidence"}, allowed_actions=actions)
 
     def eligible(item):
+        if item.get("evidence", {}).get("insights", {}).get("join", {}).get("status") == "unknown":
+            return False
         if item["options"].get("mode") == "hybrid":
             from remediation import verified_hybrid
             if not verified_hybrid(item["report"], item["evidence"]):
@@ -153,11 +160,13 @@ def create_app(location, postgres=False, workers=1):
     @app.get("/v1/runs/{rid}/insights")
     def insights(rid: str):
         data = insights_for(rid)
-        return {k: data[k] for k in ("summary", "join")}
+        return {k: data[k] for k in ("summary", "join")} | {"exports": list(data["exports"])}
 
     @app.get("/v1/runs/{rid}/exports/{kind}")
     def export_evidence(rid: str, kind: Literal["odcs", "openlineage"]):
-        data = insights_for(rid)["exports"][kind]
+        data = insights_for(rid)["exports"].get(kind)
+        if data is None:
+            raise HTTPException(404, "Export unavailable for this SQL")
         body, mime, ext = (
             (odcs_to_yaml(data), "application/yaml", "yaml")
             if kind == "odcs"

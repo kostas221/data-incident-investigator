@@ -11,6 +11,7 @@ Never accepts arbitrary SQL, file paths, tokens, Git URLs, or write/publish oper
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Mapping
@@ -20,11 +21,14 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from bundle_registry import list_registered_external, run_registered_bundle
+from dii_v1_1_kit.otel_genai import GenAISpanRecorder
 from investigation import Investigation, offline_provider, route_investigation
 from service_worker import analyze_incident, catalog, verify_report
 
 SERVER_INFO = {"name": "data-incident-investigator", "version": "1.1.0"}
 SUPPORTED_PROTOCOLS = ("2025-03-26", "2024-11-05")
+TOOL_SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 ALLOWED_PRESETS = frozenset({"shop", "invoices-b01"})
 ALLOWED_ROUTES = frozenset({"auto", "rules", "single", "team"})
 ALLOWED_TIMEOUT_WORKERS = frozenset({"data", "pipeline"})
@@ -34,6 +38,7 @@ TOOLS = [
         "name": "list_projects",
         "description": "List approved registered demo projects, metrics, and contract versions.",
         "inputSchema": {
+            "$schema": TOOL_SCHEMA_DIALECT,
             "type": "object",
             "properties": {},
             "additionalProperties": False,
@@ -44,12 +49,14 @@ TOOLS = [
         "name": "investigate_incident",
         "description": (
             "Run a read-only counterfactual attribution and offline simulated investigation "
-            "for a registered preset (`shop` or `invoices-b01`)."
+            "for a registered preset (`shop` or `invoices-b01`) or external `project_id`."
         ),
         "inputSchema": {
+            "$schema": TOOL_SCHEMA_DIALECT,
             "type": "object",
             "properties": {
                 "preset": {"type": "string", "enum": sorted(ALLOWED_PRESETS)},
+                "project_id": {"type": "string", "pattern": "^[a-z_][a-z0-9_]*$"},
                 "route": {"type": "string", "enum": sorted(ALLOWED_ROUTES), "default": "rules"},
                 "timeout_worker": {
                     "type": ["string", "null"],
@@ -57,17 +64,20 @@ TOOLS = [
                     "default": None,
                 },
             },
-            "required": ["preset"],
+            "anyOf": [{"required": ["preset"]}, {"required": ["project_id"]}],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True, "destructiveHint": False},
     },
     {
         "name": "get_evaluation_summary",
-        "description": "Return the frozen Phase 12 evaluation metrics, mutation-kill rate, and routing policy.",
+        "description": "Return a frozen evaluation summary, mutation-kill rate, and routing policy.",
         "inputSchema": {
+            "$schema": TOOL_SCHEMA_DIALECT,
             "type": "object",
-            "properties": {},
+            "properties": {
+                "benchmark_id": {"type": "string", "enum": ["phase12"], "default": "phase12"},
+            },
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True, "destructiveHint": False},
@@ -90,17 +100,37 @@ def _text_result(payload: Any, *, is_error: bool = False) -> dict[str, Any]:
 def _call_list_projects(arguments: Mapping[str, Any]) -> dict[str, Any]:
     if arguments:
         raise InvalidToolParams("list_projects accepts no arguments")
-    return _text_result(catalog())
+    projects = list(catalog())
+    for ext in list_registered_external():
+        projects.append({
+            "preset": None,
+            "project_id": ext["project_id"],
+            "case_id": ext["case_id"],
+            "project_version": ext["project_version"],
+            "metric": ext["metric"],
+            "currency": ext["currency"],
+            "observed_at": ext["observed_at"],
+            "publication_mode": ext["publication_mode"],
+            "origin": "registry",
+            "has_remediation_policy": ext["has_remediation_policy"],
+            **{k: ext[k] for k in ("baseline_period", "current_period", "baseline_cents", "observed_cents")},
+        })
+    return _text_result(projects)
 
 
 def _call_investigate_incident(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    allowed = {"preset", "route", "timeout_worker"}
+    allowed = {"preset", "project_id", "route", "timeout_worker"}
     extra = set(arguments) - allowed
     if extra:
         raise InvalidToolParams(f"Unexpected arguments: {sorted(extra)}")
     preset = arguments.get("preset")
-    if type(preset) is not str or preset not in ALLOWED_PRESETS:
+    project_id = arguments.get("project_id")
+    if preset is None and project_id is None:
+        raise InvalidToolParams("Either preset or project_id is required")
+    if preset is not None and (type(preset) is not str or preset not in ALLOWED_PRESETS):
         raise InvalidToolParams(f"preset must be one of {sorted(ALLOWED_PRESETS)}")
+    if project_id is not None and type(project_id) is not str:
+        raise InvalidToolParams("project_id must be a string")
     route = arguments.get("route", "rules")
     if type(route) is not str or route not in ALLOWED_ROUTES:
         raise InvalidToolParams(f"route must be one of {sorted(ALLOWED_ROUTES)}")
@@ -110,8 +140,16 @@ def _call_investigate_incident(arguments: Mapping[str, Any]) -> dict[str, Any]:
     ):
         raise InvalidToolParams(f"timeout_worker must be null or one of {sorted(ALLOWED_TIMEOUT_WORKERS)}")
 
-    incident = next(item for item in catalog() if item["preset"] == preset)
-    evidence = analyze_incident(incident)
+    if preset is not None:
+        incident = next(item for item in catalog() if item["preset"] == preset)
+        evidence = analyze_incident(incident)
+        target_label = preset
+    else:
+        try:
+            evidence = run_registered_bundle(project_id)
+        except ValueError as exc:
+            raise InvalidToolParams(str(exc)) from exc
+        target_label = project_id
     choice = route_investigation(evidence, route)
 
     def simulate(request):
@@ -132,6 +170,7 @@ def _call_investigate_incident(arguments: Mapping[str, Any]) -> dict[str, Any]:
     summary = {
         "run_id": verified["run_id"],
         "preset": preset,
+        "project_id": project_id or target_label,
         "case_id": verified["case_id"],
         "mode": verified["mode"],
         "route": verified["decision"]["route"],
@@ -151,13 +190,18 @@ def _call_investigate_incident(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _call_get_evaluation_summary(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    if arguments:
-        raise InvalidToolParams("get_evaluation_summary accepts no arguments")
+    extra = set(arguments) - {"benchmark_id"}
+    if extra:
+        raise InvalidToolParams(f"Unexpected arguments: {sorted(extra)}")
+    benchmark_id = arguments.get("benchmark_id", "phase12")
+    if benchmark_id != "phase12":
+        raise InvalidToolParams(f"Unknown benchmark_id: {benchmark_id!r}")
     report_path = HERE / "quality" / "report.json"
     if not report_path.is_file():
         return _text_result("Phase 12 evaluation report not found; run phase1/quality/run_eval.py", is_error=True)
     full = json.loads(report_path.read_text(encoding="utf-8"))
     summary = {
+        "benchmark_id": benchmark_id,
         "mode": full["mode"],
         "generated_at": full["generated_at"],
         "case_count": full["case_count"],
@@ -191,7 +235,7 @@ def handle_request(message: Mapping[str, Any]) -> dict[str, Any] | None:
     """Process one JSON-RPC 2.0 request object. Returns None for notifications."""
     msg_id = message.get("id")
     method = message.get("method")
-    params = message.get("params") or {}
+    params = message.get("params", {})
 
     if message.get("jsonrpc") != "2.0" or type(method) is not str:
         return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32600, "message": "Invalid Request"}}
@@ -221,7 +265,7 @@ def handle_request(message: Mapping[str, Any]) -> dict[str, Any] | None:
         return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
     if method == "tools/call":
         name = params.get("name")
-        arguments = params.get("arguments") or {}
+        arguments = params.get("arguments", {})
         if type(name) is not str or name not in _HANDLERS:
             return {
                 "jsonrpc": "2.0",
@@ -235,7 +279,13 @@ def handle_request(message: Mapping[str, Any]) -> dict[str, Any] | None:
                 "error": {"code": -32602, "message": "Tool arguments must be an object"},
             }
         try:
-            return {"jsonrpc": "2.0", "id": msg_id, "result": _HANDLERS[name](arguments)}
+            recorder = GenAISpanRecorder(run_id=f"mcp_{uuid.uuid4().hex[:12]}", provider_name="dii.mcp")
+            with recorder.mcp_tool_span(tool_name=name, transport="pipe"):
+                result = _HANDLERS[name](arguments)
+            trace_dir = os.getenv("DII_TRACE_DIR")
+            if trace_dir:
+                recorder.export_otlp_json(Path(trace_dir) / f"{recorder.run_id}.otlp.json")
+            return {"jsonrpc": "2.0", "id": msg_id, "result": result}
         except InvalidToolParams as exc:
             return {
                 "jsonrpc": "2.0",

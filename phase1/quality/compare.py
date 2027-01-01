@@ -9,6 +9,7 @@ from statistics import median
 
 import httpx
 
+from cost_ledger import EvaluationCosts, campaign_name, evaluation_store
 from investigation import investigate
 from quality.live import LIVE, prepare
 from quality.oracle import grade_run, live_labels
@@ -45,7 +46,7 @@ def reserve(db, trial, amount):
     return True
 
 
-def evaluate(db, client, cases, *, selected=None):
+def evaluate(db, client, cases, ledger, *, selected=None):
     labels = live_labels("comparison")
     if len(cases) != 8 or set(labels) != {c.case_id for c in cases}:
         raise ValueError("Invalid cohort")
@@ -59,7 +60,10 @@ def evaluate(db, client, cases, *, selected=None):
         ceiling = 0 if route == "rules" else 3 * BOUND
         if not reserve(db, trial, ceiling):
             continue
-        provider = PilotProvider(client)
+        provider = PilotProvider(
+            client,
+            EvaluationCosts(ledger, case.spec.project_id, campaign_name("comparison")),
+        )
         start = time.perf_counter()
         result, _ = investigate(
             case.report,
@@ -147,6 +151,7 @@ def summarize(rows):
 
 if __name__ == "__main__":
     with (
+        evaluation_store() as ledger,
         sqlite3.connect(LIVE.parent / "comparison-v1.sqlite") as db,
         httpx.Client(
             headers={"Authorization": "Bearer " + key()},
@@ -154,7 +159,7 @@ if __name__ == "__main__":
             follow_redirects=False,
         ) as client,
     ):
-        rows = evaluate(db, client, prepare("comparison"))
+        rows = evaluate(db, client, prepare("comparison"), ledger)
         report = {
             "model": MODEL,
             "limit_micro_usd": CAP,

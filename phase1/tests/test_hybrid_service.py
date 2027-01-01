@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import tempfile
 import time
@@ -6,7 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from hybrid_worker import UncertainCharge, bundle, dispatch, workflow
+from hybrid import format_key
+from hybrid_worker import UncertainCharge, bundle, compact, dispatch, expand, workflow
 from service_worker import backend, catalog, execute
 from tests.test_agents import call
 from tests.test_service import client, expire, headers
@@ -67,6 +69,60 @@ def fake_invoice(role, messages, options, deadline):
             )
         ]
     return calls, {"role": role, "input": 20, "output": 15, "cost": 90}
+
+
+class HybridKeyCompaction(unittest.TestCase):
+    def test_compaction_counts_duplicates_and_ignores_row_order(self):
+        staged = [[str(i), "D", "2026-01-01", 100] for i in range(31)]
+        staged.extend(
+            [["same", "D", "2026-01-01", 200], ["same", "D", "2026-01-02", 300]]
+        )
+        duplicate = [7, "D", "2026-01-01", 100]
+        text_key = ["7", "D", "2026-01-01", 100]
+        staged.extend([duplicate, text_key])
+        published = [duplicate, *reversed(staged)]
+        packed, mapping = compact(
+            [
+                {"role": "tool", "content": json.dumps({"tool": name, "rows": rows})}
+                for name, rows in (
+                    ("staged_rows", staged),
+                    ("published_rows", published),
+                )
+            ]
+        )
+        self.assertEqual(mapping, {"group0": [format_key(duplicate[:-2])]})
+        summary = json.loads(packed[-1]["content"].split("changed. ", 1)[1])
+        self.assertEqual(summary["group0"][:2], [1, 2])
+
+    def test_composite_keys_survive_compaction_and_expansion(self):
+        keys = [("a/b", "c"), ("a", "b/c")]
+        published = [[str(i), "D", "2026-01-01", 100] for i in range(31)]
+        staged = published + [[*key, "2026-01-01", 200] for key in keys]
+        for tool in ("staged_rows", "request_staged_rows"):
+            with self.subTest(tool=tool):
+                packed, mapping = compact(
+                    [
+                        {
+                            "role": "tool",
+                            "content": json.dumps({"tool": name, "rows": rows}),
+                        }
+                        for name, rows in (
+                            (tool, staged),
+                            ("published_rows", published),
+                        )
+                    ]
+                )
+                for part in ("a/b", "b/c"):
+                    self.assertNotIn(part, json.dumps(packed))
+                calls = [
+                    call("submit", changes=[{"key": "group0", "reason": "missing"}])
+                ]
+                expanded = expand(calls, mapping)
+                changes = json.loads(expanded[0]["function"]["arguments"])["changes"]
+                self.assertCountEqual(
+                    changes,
+                    [{"key": format_key(key), "reason": "missing"} for key in keys],
+                )
 
 
 class HybridService(unittest.TestCase):

@@ -6,7 +6,7 @@ import os
 import shutil
 import tempfile
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TypedDict
@@ -16,15 +16,28 @@ from fastapi.encoders import jsonable_encoder
 from langgraph.graph import END, START, StateGraph
 
 from artifacts import lock_entries
-from hybrid import MODEL, diagnose
+from cost_ledger import campaign_name, reserve_cost, settle_cost
+from hybrid import diagnose, format_key
 from investigation import route_investigation
+from provider_profile import (
+    INPUT,
+    MAX_CALLS,
+    MODEL,
+    OUTPUT,
+    PRICING_VERSION,
+    REASONING_EFFORT,
+    RUN_LIMIT,
+    SLOT_RESERVATION,
+    build_request,
+)
 from quality.model_eval import API
 from quality.pilot import key
 from remediation import HERE, prepare, stage
 from run_insights import insights
-from service_store import encode, fingerprint
+from service_store import LostLease, encode, fingerprint
 
-LIMIT = 60000
+LIMIT = RUN_LIMIT
+KEY_MAPPING_VERSION = 2
 
 
 class UncertainCharge(RuntimeError):
@@ -115,10 +128,16 @@ def compact(messages):
     if "published_rows" in views and len(views) > 1:
 
         def index(rows):
-            result = defaultdict(list)
+            result = defaultdict(Counter)
             for *k, day, value in rows:
-                result["/".join(k)].append((day, value))
+                result[format_key(k)][day, value] += 1
             return result
+
+        def projection(counts, field):
+            projected = Counter()
+            for row, count in counts.items():
+                projected[row[field]] += count
+            return projected
 
         before = index(views.get("request_staged_rows", views.get("staged_rows", [])))
         after = index(views["published_rows"])
@@ -127,10 +146,10 @@ def compact(messages):
             if a != b:
                 groups[
                     (
-                        len(a),
-                        len(b),
-                        bool(a and b and a[0][0] != b[0][0]),
-                        bool(a and b and a[0][1] != b[0][1]),
+                        a.total(),
+                        b.total(),
+                        bool(a and b and projection(a, 0) != projection(b, 0)),
+                        bool(a and b and projection(a, 1) != projection(b, 1)),
                     )
                 ].append(k)
     mapping = {f"group{i}": keys for i, keys in enumerate(groups.values())}
@@ -164,6 +183,7 @@ def provider(role, messages, options, deadline):
 def dispatch(store, rid, token, slot, request, *, read_only=False):
     role, messages, options, deadline, binding = request
     signature = fingerprint([MODEL, binding, role, messages, options])
+    reservation = f"run/{rid}/{slot}"
     with store.transaction():
         store.owned(rid, token)
         row = store.sql(
@@ -179,50 +199,78 @@ def dispatch(store, rid, token, slot, request, *, read_only=False):
             return json.loads(row[1]), json.loads(row[2])
         if read_only:
             raise ValueError("Missing receipt")
-        reserved = store.sql(
-            "SELECT COALESCE(SUM(reserved),0) FROM dii_provider_calls WHERE run_id=?",
+        build_request(MODEL, messages, options)
+        total, count = store.sql(
+            "SELECT COALESCE(SUM(reserved),0),count(*) FROM dii_provider_calls WHERE run_id=?",
             rid,
-        ).fetchone()[0]
-        if reserved + 7500 > LIMIT or time.monotonic() >= deadline:
+        ).fetchone()
+        if (
+            total + SLOT_RESERVATION > LIMIT
+            or count >= MAX_CALLS
+            or time.monotonic() >= deadline
+        ):
             raise ValueError("Run limit")
+        item = store.load(rid, True)
+        campaign = item["options"].get("cost_campaign") or campaign_name("interactive")
+        item["options"]["cost_campaign"] = campaign
+        reserve_cost(
+            store,
+            reservation,
+            item["incident"]["project_id"],
+            campaign,
+            SLOT_RESERVATION,
+        )
+        if time.monotonic() >= deadline:
+            raise ValueError("Run limit")
+        store.owned(rid, token)
         store.sql(
             "INSERT INTO dii_provider_calls(run_id,slot,request_hash,reserved) VALUES (?,?,?,?)",
             rid,
             slot,
             signature,
-            7500,
+            SLOT_RESERVATION,
         )
-        store.event(
-            store.load(rid, True), "llm_reserved", role=role, slot=slot, model=MODEL
-        )
+        store.event(item, "llm_reserved", role=role, slot=slot, model=MODEL)
     try:
         calls, usage = provider(role, messages, options, deadline)
     except Exception as exc:
+        if isinstance(exc, ValueError) and str(exc) in {
+            "rate_limited",
+            "unpriced_response",
+            "invalid_usage",
+        }:
+            store.advance(
+                rid, token, "llm_unconfirmed", role=role, slot=slot, reason=str(exc)
+            )
         raise UncertainCharge("No confirmed receipt") from exc
     with store.transaction():
-        store.sql(
+        try:
+            store.owned(rid, token)
+        except LostLease:
+            owns_run = False
+        else:
+            owns_run = True
+        settle_cost(store, reservation, usage["cost"])
+        recorded = store.sql(
             "UPDATE dii_provider_calls SET response=?,receipt=? WHERE run_id=? AND slot=? AND response IS NULL",
             encode(calls),
             encode(usage),
             rid,
             slot,
-        )
-    store.advance(
-        rid,
-        token,
-        "llm_completed",
-        role=role,
-        slot=slot,
-        cost_micro_usd=usage["cost"],
-        input_tokens=usage["input"],
-        output_tokens=usage["output"],
-        cached_tokens=usage.get("cached", 0),
-    )
+        ).rowcount
+        # A late receipt still settles billing. Only the lease holder publishes
+        # an event, in the same commit as the receipt.
+        if recorded and owns_run:
+            store.event(
+                store.load(rid, True), "llm_completed", role=role, slot=slot,
+                cost_micro_usd=usage["cost"], input_tokens=usage["input"],
+                output_tokens=usage["output"], cached_tokens=usage.get("cached", 0),
+            )
     return calls, usage
 
 
 def expand(calls, mapping):
-    if mapping:
+    if mapping and calls:
         for call in calls:
             fn = call["function"]
             if fn["name"] == "submit":
@@ -247,6 +295,8 @@ def workflow(saver, store, job, token, item, evidence):
             job["incident"],
             choice.route,
             MODEL,
+            [PRICING_VERSION, REASONING_EFFORT, INPUT, OUTPUT],
+            KEY_MAPPING_VERSION,
             evidence["logical_snapshot_sha256"],
             item[2],
         ]

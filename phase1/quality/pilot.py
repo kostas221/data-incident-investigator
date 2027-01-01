@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 
+from cost_ledger import BudgetExceeded, EvaluationCosts, campaign_name, evaluation_store
 from dii_v1_1_kit.reservations import ModelPricing, ReservationLedger
 from investigation import MECHANISMS, investigate
 from quality.live import LIVE, prepare
@@ -45,10 +46,11 @@ def key():
 class PilotProvider:
     model = MODEL
 
-    def __init__(self, client):
+    def __init__(self, client, costs=None):
         self.client = client
         self.lock = threading.Lock()
         self.receipts = []
+        self.costs = costs
         self.live_ledger = ReservationLedger(
             pricing=PRICE,
             max_total_micro_usd=LIMIT,
@@ -67,6 +69,15 @@ class PilotProvider:
             if len(self.receipts) >= 4 or any("error" in r for r in self.receipts):
                 raise PreSendError("Pilot stopped")
             receipt = {"axis": task.axis, "turn": task.turn}
+            reservation = None
+            if self.costs:
+                try:
+                    reservation = self.costs.reserve(
+                        PRICE.estimate_max_micro_usd(estimated_input_tokens=4096, max_output_tokens=256)
+                    )
+                except BudgetExceeded:
+                    self.receipts.append(receipt | {"error": "budget_exhausted"})
+                    raise PreSendError("Shared budget exhausted") from None
             self.receipts.append(receipt)
         try:
             response = self.client.post(
@@ -100,6 +111,12 @@ class PilotProvider:
                 cached_tokens=cached,
                 output_tokens=output,
             )
+            if reservation is not None:
+                self.costs.settle(
+                    reservation, PRICE.compute_actual_micro_usd(
+                        uncached_input_tokens=total-cached, cached_input_tokens=cached, output_tokens=output,
+                    ),
+                )
             choice = body["choices"][0]
             raw = (
                 choice["message"]["content"]
@@ -138,14 +155,20 @@ class PilotProvider:
 def run():
     cases = prepare("pilot")
     path = LIVE.parent / ("pilot-" + str(time.time_ns()) + ".json")
-    with httpx.Client(
-        headers={"Authorization": "Bearer " + key()},
-        trust_env=False,
-        follow_redirects=False,
-    ) as client:
+    with (
+        evaluation_store() as ledger,
+        httpx.Client(
+            headers={"Authorization": "Bearer " + key()},
+            trust_env=False,
+            follow_redirects=False,
+        ) as client,
+    ):
         provider = PilotProvider(client)
         rows = []
         for case in sorted(cases, key=lambda c: c.case_id):
+            provider.costs = EvaluationCosts(
+                ledger, case.spec.project_id, campaign_name("pilot")
+            )
             result, _ = investigate(
                 case.report, "team", provider=provider, timeout_s=50
             )

@@ -220,6 +220,45 @@ def odcs_to_project_spec_dict(doc: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
+def extract_odcs_extensions(doc: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract ODCS v3.1/v3.2 measures, dimensions, and inert sanitized AI context metadata.
+
+    AI context is explicitly treated as untrusted external data: instruction-override phrases
+    cannot alter policy, permissions, or verification rules.
+    """
+    measures: list[str] = []
+    dimensions: list[str] = []
+    ai_notes: list[str] = []
+    for obj in doc.get("schema", []):
+        for prop in obj.get("properties", []):
+            name = str(prop.get("name", ""))
+            role = next(
+                (
+                    cp.get("value")
+                    for cp in prop.get("customProperties", [])
+                    if cp.get("property") == "dii.role"
+                ),
+                None,
+            )
+            if role == "amount" or prop.get("logicalType") in {"integer", "number"} and prop.get("classification") == "measure":
+                measures.append(name)
+            elif role == "period" or prop.get("partitioned") or prop.get("classification") == "dimension":
+                dimensions.append(name)
+    raw_ai = doc.get("aiContext") or doc.get("ai_context")
+    if isinstance(raw_ai, str) and raw_ai.strip():
+        ai_notes.append(raw_ai.strip()[:500])
+    elif isinstance(raw_ai, Mapping):
+        for k, v in raw_ai.items():
+            if isinstance(v, str) and v.strip():
+                ai_notes.append(f"{k}: {v.strip()[:250]}")
+    return {
+        "api_version": str(doc.get("apiVersion", "")),
+        "measures": sorted(set(measures)),
+        "dimensions": sorted(set(dimensions)),
+        "ai_context_inert": ai_notes,
+    }
+
+
 def _yaml_scalar(value: Any) -> str:
     if value is None:
         return "null"

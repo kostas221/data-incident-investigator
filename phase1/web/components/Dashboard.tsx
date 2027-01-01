@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api, date, link, money, project, title, useLoad } from "../api";
 import type { Incident } from "../types";
+import { CompatibilityPanel } from "./CompatibilityPanel";
 import { HistoryTable } from "./HistoryTable";
 import { Notice } from "./Primitives";
 
@@ -195,6 +196,7 @@ export function Dashboard({ enabled }: { enabled: boolean }) {
           {failure && <Notice text={failure} />}
         </div>
       </section>
+      <CompatibilityPanel />
       <HistoryTable />
     </>
   );

@@ -5,7 +5,9 @@ import sqlite3
 
 import httpx
 
-from hybrid import MODEL, diagnose
+from cost_ledger import EvaluationCosts, campaign_name, evaluation_store
+from hybrid import diagnose
+from provider_profile import MODEL
 from quality.compare import reserve
 from quality.explore import verified_input
 from quality.model_eval import API, ROOT
@@ -17,12 +19,17 @@ def run():
     trial = "I202-hybrid-v2"
     output = ROOT / "hybrid-smoke-v2.json"
     with (
+        evaluation_store() as ledger,
         sqlite3.connect(ROOT / "hybrid-smoke.sqlite") as db,
         httpx.Client(
             headers={"Authorization": "Bearer " + key()}, trust_env=False
         ) as client,
     ):
-        api = API(client, MODEL)
+        api = API(
+            client,
+            MODEL,
+            EvaluationCosts(ledger, item[1].project_id, campaign_name("hybrid-smoke")),
+        )
         db.execute(
             "create table if not exists trials(id text primary key,cost integer,result text)"
         )

@@ -11,8 +11,6 @@ from contract_attribution import analyze
 from contracts import ContractError, ProjectSpec
 from quality.agents import solve
 
-MODEL = "gpt-5.4-mini"
-
 
 @dataclass(frozen=True)
 class Calculation:
@@ -33,8 +31,14 @@ def totals(rows, width):
         require(
             len(row) == width + 2
             and type(row[-1]) is int
-            and all(isinstance(s, str) and s for s in row[:-1]),
+            and isinstance(row[-2], str)
+            and bool(row[-2]),
             "bad_row",
+        )
+        require(None not in row[:-2], "null_business_key")
+        require(
+            all(type(part) in (str, int) for part in row[:-2]),
+            "unsupported_business_key",
         )
         result[row[-2]][0] += row[-1]
         result[row[-2]][1] += 1
@@ -243,7 +247,12 @@ def diagnose(item, invoke, route="team"):
         for role, events in audit.items()
     }
     if error or not decision:
-        return run | {"reason": "agent_submission_failed"}
+        reason = (
+            error
+            if error in {"row_limit", "null_business_key", "unsupported_business_key"}
+            else "agent_submission_failed"
+        )
+        return run | {"reason": reason}
     try:
         refs = evidence(audit)
         amounts = calculate(

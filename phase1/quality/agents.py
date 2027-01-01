@@ -114,14 +114,23 @@ def solve(item, route, invoke, *, grounded=False):
             if owner == "data" and method in cache:
                 return cache[method]
             if method == "rows":
-                keys = sorted({tuple(row[:-1]) for row in query("signatures")})
-                if grounded and len(keys)>32:
-                    if len(keys)>1024:
-                        raise ValueError("row_limit")
-                    value=[]
-                    for i in range(0,len(keys),32):
-                        page=tools(folder,spec,owner,[])
-                        value.extend(page("rows",keys[i:i+32]))
+                # Signatures already use DuckDB's key order. Preserve it across
+                # pages so the verifier can compare the complete projection.
+                key_rows = [tuple(row[:-1]) for row in query("signatures")]
+                if grounded and any(None in key for key in key_rows):
+                    raise ValueError("null_business_key")
+                if grounded and any(
+                    type(part) not in (str, int) for key in key_rows for part in key
+                ):
+                    raise ValueError("unsupported_business_key")
+                keys = list(dict.fromkeys(key_rows))
+                if grounded and len(keys) > 1024:
+                    raise ValueError("row_limit")
+                if grounded and len(keys) > 32:
+                    value = []
+                    for i in range(0, len(keys), 32):
+                        page = tools(folder, spec, owner, [])
+                        value.extend(page("rows", keys[i : i + 32]))
                 else:
                     value = query("rows", keys) if keys else []
             else:
@@ -153,8 +162,11 @@ def solve(item, route, invoke, *, grounded=False):
             if role != "data":
                 prompt += (
                     "Read published_rows and staged_rows. "
-                    + PIPE[PIPE.index("Report every") :]
-                    + " Dates are never part of the key."
+                    + "Report every changed business key even for zero net impact. "
+                    "Use slash-separated components only if all are nonempty strings "
+                    "with no slash and none starts with '['. Otherwise use a compact JSON array. "
+                    "Preserve exact case, Unicode and whitespace. Dates are never part of the key. "
+                    "Missing output=missing, repeated output=fanout, shifted day=date, changed cents=amount."
                 )
         if role == "pipeline":
             prompt += " Obtain staged_rows via request_staged_rows."

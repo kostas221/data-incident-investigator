@@ -59,7 +59,17 @@ npm --prefix phase1/web run build
 uv run --project phase1 --locked python phase1/check_web.py
 ~~~
 
-The browser suite uses a disposable SQLite database and a private loopback port. It records a synthetic reviewer decision in that database. Set `DII_BROWSER=msedge` to test with Edge. Rebuild and include the distribution when editing frontend source.
+The runner starts separate SQLite databases on private loopback ports for the Offline and Hybrid browser suites. The Hybrid suite uses a fake provider. Both suites must pass without skips. CI installs Playwright Chromium and sets `DII_BROWSER=chromium`. The local default is Chrome. Set `DII_BROWSER=msedge` to test with Edge. On Windows, dbt needs write access to the profile's temporary `.dbt/leases` directory. Rebuild and include the distribution when editing frontend source.
+
+Run the schema and MCP compatibility tests from the repository root.
+
+~~~powershell
+Push-Location phase1
+uv run --locked python -m unittest tests.test_interop_schemas tests.test_phase13_mcp
+Pop-Location
+~~~
+
+The tests validate both presets' ODCS v3.1.0 exports and the OpenLineage column lineage facet. An ODCS v3.2.0 fixture exercises the pinned schema before the import adapter is implemented. MCP advertises JSON Schema 2020-12 tools over the supported 2024-11-05 and 2025-03-26 stdio lifecycles.
 
 ## Phase 09 · Durable localhost API
 

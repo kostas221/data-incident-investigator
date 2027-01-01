@@ -23,6 +23,7 @@ from psycopg import OperationalError
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
+from dii_v1_1_kit.otel_genai import export_run_trace_if_configured
 from investigation import Investigation, offline_provider, route_investigation
 from remediation import HERE, prepare, remediate, stage
 from run_insights import insights
@@ -212,6 +213,17 @@ async def prune_checkpoint(store, saver, rid):
     return True
 
 
+def _export_trace_safely(store, rid):
+    if not os.getenv("DII_TRACE_DIR") and not os.getenv("DII_OTLP_ENDPOINT"):
+        return
+    try:
+        item = store.read(rid)
+        events, _ = store.events(rid, 0)
+        export_run_trace_if_configured(item, events)
+    except Exception as exc:  # noqa: BLE001 - telemetry must never fail a verified run
+        LOG.warning("Trace export skipped for %s (%s)", rid, type(exc).__name__)
+
+
 async def work_once(store, saver):
     claimed = await asyncio.to_thread(store.claim)
     if not claimed:
@@ -240,6 +252,7 @@ async def work_once(store, saver):
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        await asyncio.to_thread(_export_trace_safely, store, rid)
     return True
 
 

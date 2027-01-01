@@ -2,3 +2,5 @@ demo/case_004/snapshot.duckdb binary
 demo/case_004/**/*.sql text eol=crlf
 *.py text eol=lf
 *.js text eol=lf
+# Preserve upstream bytes for SHA-256 schema validation on every platform.
+phase1/tests/schemas/*.json -text

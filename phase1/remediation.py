@@ -25,6 +25,7 @@ from dii_v1_1_kit.dbt_sandbox import (
     run_dbt,
 )
 from investigation import investigate
+from join_checks import check_model_join, model_join_proof
 from test_generator import build_minimal_unit_test_bundle, verify_bundle_in_dbt
 
 HERE = Path(__file__).resolve().parent
@@ -303,14 +304,24 @@ def remediate(preset, *, parent=None, emit=None):
                            for k in ("project","metric_sql","before_sql","after_sql"))
                     or (parent["options"].get("mode") == "hybrid" and not verified_hybrid(run,evidence))):
                 raise ContractError("Investigation and sandbox evidence differ")
+        broken, reference, patched = (root / name for name in ("after.sql", "before.sql", "candidate.sql"))
+        with duckdb.connect(str(snapshot), read_only=True, config={"enable_external_access": False}) as db:
+            deployed = model_join_proof(db, broken.read_bytes(), spec)
+        if deployed["status"] == "unknown":
+            return {"validation_state": "manual_review", "run_id": run["run_id"],
+                    "reason": "join_verification_unavailable"}
         decision = propose(preset, spec, evidence, run)
         if not decision:
             return {"validation_state": "manual_review", "run_id": run["run_id"]}
         if emit:
             emit("remediation_planned", change=decision["change"], cents=decision["predicted_change_cents"])
-        broken, reference, patched = (root / name for name in ("after.sql", "before.sql", "candidate.sql"))
         bindings = {r.split(".")[1]: relation(r) for r in spec.model_inputs}
         data, sql = transform(broken.read_bytes(), reference.read_bytes(), bindings, decision["allowed_join_columns"])
+        with duckdb.connect(str(snapshot), read_only=True, config={"enable_external_access": False}) as db:
+            candidate = check_model_join(db, sql, spec)
+        if not candidate["safe"]:
+            return {"validation_state": "manual_review", "run_id": run["run_id"],
+                    "reason": "candidate_join_not_verified"}
         patched.write_bytes(data)
         expected = locked_replay(snapshot, spec, sql, select_sql(reference.read_bytes(), bindings))
         if emit:

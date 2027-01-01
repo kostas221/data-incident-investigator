@@ -5,6 +5,7 @@ import sqlite3
 
 import httpx
 
+from cost_ledger import evaluation_store
 from quality.compare import BOUND, CAP, evaluate
 from quality.live import LIVE, prepare
 from quality.pilot import key
@@ -22,6 +23,7 @@ def run():
     if any(snapshots[r["case"]] != r["snapshot"] for r in baseline):
         raise ValueError("Snapshot drift")
     with (
+        evaluation_store() as ledger,
         sqlite3.connect(root / "recheck-v2.sqlite") as db,
         httpx.Client(
             headers={"Authorization": "Bearer " + key()},
@@ -29,7 +31,7 @@ def run():
             follow_redirects=False,
         ) as client,
     ):
-        rows = evaluate(db, client, cases, selected=failed)
+        rows = evaluate(db, client, cases, ledger, selected=failed)
     if {r["trial"] for r in rows} != failed:
         raise ValueError("Incomplete regression")
     (root / "recheck-v2.json").write_text(json.dumps(rows, indent=2))

@@ -7,7 +7,21 @@ from threading import Lock
 
 import httpx
 
-from dii_v1_1_kit.reservations import ModelPricing
+from cost_ledger import EvaluationCosts, campaign_name, evaluation_store
+from provider_profile import (
+    API_URL,
+    INPUT,
+    LEGACY_SNAPSHOT,
+    MAX_CALLS,
+    MODEL,
+    OUTPUT,
+    build_request,
+    rate_limits,
+    receipt_usage,
+)
+from provider_profile import (
+    PRICE as MINI_PRICE,
+)
 from quality.agents import solve
 from quality.compare import reserve
 from quality.discovery import FOLDER, SCENARIOS
@@ -16,18 +30,19 @@ from quality.pilot import PRICE, key
 
 PRICES = {
     "gpt-4.1-mini": PRICE,
-    "gpt-5.4-mini": ModelPricing("gpt-5.4-mini", 750000, 75000, 4500000, 4500000),
+    "gpt-5.4-mini": MINI_PRICE,
 }
 ROOT = FOLDER.parent
-INPUT = 6144
-OUTPUT = 384
 
 
 class API:
-    def __init__(self, client, model):
+    def __init__(self, client, model, costs=None):
         self.client = client
-        self.model = model
-        self.price = PRICES[model]
+        self.model = MODEL if model in {MODEL, "gpt-5.4-mini"} else LEGACY_SNAPSHOT
+        if model not in PRICES and model != MODEL:
+            raise ValueError("unpriced_model")
+        self.price = MINI_PRICE if self.model == MODEL else PRICE
+        self.costs = costs
         self.receipts = []
         self.lock = Lock()
         self.bound = self.price.estimate_max_micro_usd(
@@ -35,61 +50,47 @@ class API:
         )
 
     def __call__(self, role, messages, options, deadline):
-        body = {
-            "model": self.model,
-            "messages": messages,
-            "tools": options,
-            "tool_choice": "required",
-            "store": False,
-            "max_completion_tokens": OUTPUT,
-            "temperature": 0,
-        }
-        if self.model.startswith("gpt-5"):
-            body["reasoning_effort"] = "none"
-        if len(json.dumps(body, separators=(",", ":"))) > INPUT - 512:
-            raise ValueError("input_limit")
+        body = build_request(self.model, messages, options)
         row = {"role": role, "cost": self.bound}
         with self.lock:
-            if len(self.receipts) >= 8:
+            if len(self.receipts) >= MAX_CALLS:
                 raise ValueError("call_limit")
+            if time.monotonic() >= deadline:
+                raise ValueError("deadline")
+            reservation = self.costs.reserve(self.bound) if self.costs else None
+            if time.monotonic() >= deadline:
+                if reservation is not None:
+                    self.costs.settle(reservation, 0)
+                raise ValueError("deadline")
             self.receipts.append(row)
         try:
             response = self.client.post(
-                "https://api.openai.com/v1/chat/completions",
-                json=body,
+                API_URL + "/chat/completions",
+                content=body,
+                headers={"Content-Type": "application/json"},
                 timeout=max(0.1, min(25, deadline - time.monotonic())),
             )
             row["http"] = response.status_code
+            row["rate_limits"] = rate_limits(response.headers)
             if response.status_code != 200:
-                row["error"] = response.json().get("error", {}).get("code")
-                raise ValueError("provider_error")
+                row["error"] = "rate_limited" if response.status_code == 429 else "provider_error"
+                raise ValueError(row["error"])
             obj = response.json()
-            usage = obj["usage"]
-            total = usage["prompt_tokens"]
-            cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
-            output = usage["completion_tokens"]
-            if not (0 <= cached <= total and total > 0 and output >= 0):
-                raise ValueError("invalid_usage")
-            row.update(
-                model=obj["model"],
-                input=total,
-                cached=cached,
-                output=output,
-                cost=self.price.compute_actual_micro_usd(
-                    uncached_input_tokens=total - cached,
-                    cached_input_tokens=cached,
-                    output_tokens=output,
-                ),
-            )
-            choice = obj["choices"][0]
-            if choice["finish_reason"] == "length":
-                raise ValueError("output_limit")
-            return choice["message"].get("tool_calls")
+            row.update(receipt_usage(obj, self.price, self.model))
+            if reservation is not None:
+                self.costs.settle(reservation, row["cost"])
+            choices = obj.get("choices")
+            choice = choices[0] if isinstance(choices, list) and choices else None
+            if not isinstance(choice, dict) or not isinstance(choice.get("message"), dict):
+                row["error"] = "invalid_completion"
+            elif choice.get("finish_reason") == "length":
+                row["error"] = "output_limit"
+            return None if row.get("error") else choice["message"].get("tool_calls")
         except httpx.HTTPError:
             raise ValueError("transport") from None
 
 
-def run(db, client):
+def run(db, client, ledger):
     db.execute(
         "create table if not exists trials(id text primary key,cost integer,result text)"
     )
@@ -101,7 +102,10 @@ def run(db, client):
         ):
             for model in list(PRICES)[:: 1 if (i + j) % 2 == 0 else -1]:
                 trial = f"{uid}-{route}-{model}"
-                api = API(client, model)
+                costs = EvaluationCosts(
+                    ledger, item[1].project_id, campaign_name("discovery")
+                )
+                api = API(client, model, costs)
                 limit = api.bound * (8 if route == "team" else 4)
                 if not reserve(db, trial, limit):
                     continue
@@ -137,9 +141,10 @@ def run(db, client):
 
 if __name__ == "__main__":
     with (
+        evaluation_store() as ledger,
         sqlite3.connect(ROOT / "models-v1.sqlite") as db,
         httpx.Client(
             headers={"Authorization": "Bearer " + key()}, trust_env=False
         ) as client,
     ):
-        run(db, client)
+        run(db, client, ledger)

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import unittest
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
 
 PHASE1 = Path(__file__).resolve().parents[1]
 REPO = PHASE1.parent
@@ -33,6 +35,52 @@ def _send_requests(messages: list[str]) -> list[dict]:
 
 
 class Phase13MCPTests(unittest.TestCase):
+    def test_tool_schemas_and_legacy_negotiation(self):
+        requests = [
+            {
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05"},
+            },
+            {"id": 2, "method": "tools/list"},
+            {
+                "id": 3,
+                "method": "initialize",
+                "params": {"protocolVersion": "2026-07-28"},
+            },
+            {"id": 4, "method": "tools/list"},
+            {"id": 5, "method": "tools/list", "params": []},
+            {
+                "id": 6,
+                "method": "tools/call",
+                "params": {"name": "list_projects", "arguments": []},
+            },
+        ]
+        replies = _send_requests(
+            [json.dumps({"jsonrpc": "2.0", **r}) for r in requests]
+        )
+        by_id = {r["id"]: r for r in replies}
+        self.assertEqual(by_id[1]["result"]["protocolVersion"], "2024-11-05")
+        # A server must not claim support for a lifecycle it has not implemented.
+        self.assertEqual(by_id[3]["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(by_id[2]["result"], by_id[4]["result"])
+        self.assertEqual(by_id[5]["error"]["code"], -32602)
+        self.assertEqual(by_id[6]["error"]["code"], -32602)
+        for tool in by_id[2]["result"]["tools"]:
+            schema = tool["inputSchema"]
+            self.assertEqual(schema["$schema"], Draft202012Validator.META_SCHEMA["$id"])
+            Draft202012Validator.check_schema(schema)
+            validator = Draft202012Validator(schema)
+            if tool["name"] == "investigate_incident":
+                self.assertTrue(
+                    validator.is_valid({"preset": "shop", "route": "rules"})
+                )
+                self.assertFalse(validator.is_valid({"preset": "unknown"}))
+                self.assertFalse(validator.is_valid({}))
+            else:
+                self.assertTrue(validator.is_valid({}))
+            self.assertFalse(validator.is_valid({"preset": "shop", "sql": "SELECT 1"}))
+
     def test_mcp_stdio_roundtrip_and_negative_guards(self):
         requests = [
             json.dumps({
