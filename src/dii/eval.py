@@ -164,7 +164,12 @@ def run_one(case_dir: Path, arch: str, llm_or_llms, budget: Budget, solutions: P
                                                 "stop": "deterministic", "usage": b.usage.to_json()},
                 })()
             else:
-                report, run = run_single_agent(inv, llm_or_llms, budget)
+                from dii.checks import summarize as summarize_evidence
+
+                gathered = "\n".join(
+                    f"- [{eid}] {summarize_evidence(e)}" for eid, e in inv.evidence.items()
+                )
+                report, run = run_single_agent(inv, llm_or_llms, budget, initial_context=gathered or None)
         elif arch == "single":
             report, run = run_single_agent(inv, llm_or_llms, budget)
         else:

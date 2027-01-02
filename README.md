@@ -2,7 +2,7 @@
 
 [![Offline checks](https://github.com/kostas221/data-incident-investigator/actions/workflows/ci.yml/badge.svg)](https://github.com/kostas221/data-incident-investigator/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
-![Tests](https://img.shields.io/badge/tests-143%2B%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-153%2B%20passing-brightgreen)
 ![MCP](https://img.shields.io/badge/MCP-2026--07--28-informational)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -64,9 +64,11 @@ flowchart TD
 - **Restricted tool permissions:** Enforced in Python per role. A worker calling another worker's tool receives an explicit error. The orchestrator has zero data tools.
 - **No LLM arithmetic:** Submitting `amount_cents` causes `submit_report` to be rejected. The evaluator computes amounts directly from cited `evidence_id` records.
 - **Loop prevention:** Hard cap of `MAX_ROUNDS = 2`. Any recheck must cite valid prior `finding_id` values in `triggered_by`.
-- **Worker timeouts:** Each worker is an async LangGraph node with `timeout` and `error_handler`. If one worker times out, its sibling's findings and prior rounds are preserved.
-- **Shared budget:** Orchestrator + both workers draw from a single `Budget` (tokens and USD).
-- **Evidence hallucination defense:** Unknown `evidence_id` values returned by workers are separated into `unknown_evidence_ids` and cannot pass the evaluator.
+- **Worker timeouts & query interruption:** Each worker is an async LangGraph node with `timeout`, `error_handler`, and `Investigation.interrupt()` (`cur.interrupt()` on DuckDB / `cancel()` on Postgres). If one worker times out, in-flight SQL aborts cleanly while sibling findings and prior rounds are preserved.
+- **Atomic shared budget:** Orchestrator + both workers draw from one lock-protected `Budget` with atomic `reserve()` / `settle()` / `release()` preventing parallel overspend races.
+- **Evidence visibility scoping & hallucination defense:** Unknown `evidence_id` values returned by workers are separated into `unknown_evidence_ids`, and the orchestrator can only cite `evidence_ids` actually returned in worker findings — never unseen records from `inv.evidence`.
+- **Declarative config & multi-warehouse adapters:** `Investigation(case_dir, config=IncidentConfig, adapter=WarehouseAdapter)` wires validated stages/joins/timezones and read-only DuckDB or PostgreSQL 17 (`PostgresAdapter` + `AsyncPostgresSaver`, verified live in CI alongside non-root Docker builds).
+- **Compound & drift-aware proofs:** `raw_load_totals` separates simultaneous `staging_change` and `load_loss`; `_pipeline_dropped` handles partial-key recoding; `_source_change` supports opt-in `calibration_tolerance_bps` drift calibration (`drift_bounded_source_totals`).
 
 ---
 

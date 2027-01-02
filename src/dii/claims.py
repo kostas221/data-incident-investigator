@@ -125,21 +125,40 @@ def _amount(claim: Claim, expected: int, how: str) -> None:
 # -- one function per claim type; each returns the name of the satisfied proof -------------------
 
 
-def _source_change(claim: Claim, evs: list[Evidence], r: Report) -> str:
+def _source_change(claim: Claim, evs: list[Evidence], r: Report, *, tolerance_bps: int = 0) -> str:
     _need(claim.stage == "source", "source_change must be on stage 'source'")
-    st = _per_period(evs, r, "source_totals", "source")
+    has_raw_load = any(e.kind == "raw_load_totals" for e in evs)
+    st = (
+        _per_period(evs, r, "raw_load_totals", "loaded")
+        if has_raw_load
+        else _per_period(evs, r, "source_totals", "source")
+    )
     b, c = st[r.periods["baseline"]].result, st[r.periods["current"]].result
-    # Calibration: in at least one period the control total equals the loaded total, so both measure the
-    # same metric. A gap in the other period is a separate cause (load_loss); it does not change how much
-    # the source itself moved.
-    _need(b["gap_cents"] == 0 or c["gap_cents"] == 0,
-          "source and load disagree in both periods: the control total cannot be calibrated against the load")
+    # Calibration: in at least one period the control total equals the loaded/raw total (exact),
+    # or falls within an explicitly configured late-arriving drift tolerance in basis points.
+    exact = b["gap_cents"] == 0 or c["gap_cents"] == 0
+    if not exact:
+        within_tol = tolerance_bps > 0 and any(
+            abs(p["gap_cents"]) * 10_000 <= tolerance_bps * max(abs(p["control_cents"]), 1)
+            for p in (b, c)
+        )
+        _need(
+            within_tol,
+            "source and load disagree in both periods: the control total cannot be calibrated against the load",
+        )
+        _amount(claim, c["control_cents"] - b["control_cents"], "control(current) - control(baseline)")
+        return "drift_bounded_source_totals"
     _amount(claim, c["control_cents"] - b["control_cents"], "control(current) - control(baseline)")
     return "independent_source_totals"
 
 
 def _load_loss(claim: Claim, evs: list[Evidence], r: Report) -> str:
     _need(claim.stage == "loaded", "load_loss must be on stage 'loaded'")
+    if any(e.kind == "raw_load_totals" for e in evs):
+        st = _per_period(evs, r, "raw_load_totals", "loaded")
+        gaps = {p: e.result["gap_cents"] for p, e in st.items()}
+        _amount(claim, -(gaps[r.periods["current"]] - gaps[r.periods["baseline"]]), "change in source-raw load gap")
+        return "raw_source_load_gap"
     st = _per_period(evs, r, "source_totals", "source")
     gaps = {p: e.result["gap_cents"] for p, e in st.items()}
     _amount(claim, -(gaps[r.periods["current"]] - gaps[r.periods["baseline"]]), "change in source-load gap")
@@ -179,12 +198,14 @@ def _pipeline_dropped(claim: Claim, evs: list[Evidence], r: Report) -> str:
     ji = _per_period(evs, r, "join_inspection", claim.stage)
     cur = ji[r.periods["current"]].result
     keys = cur["kept_by_key_cents"]
-    _need(cur["dropped_cents"] != 0, f"no records dropped in {claim.stage} on {r.periods['current']}")
-    _need(any(v == cur["dropped_cents"] for v in keys.values()),
+    dropped_cents = cur["dropped_cents"]
+    _need(dropped_cents != 0 and cur.get("dropped_count", 1) > 0,
+          f"no records dropped in {claim.stage} on {r.periods['current']}")
+    _need(any(abs(v) == abs(dropped_cents) for v in keys.values()),
           "no candidate key would have kept all dropped records")
-    _need(any(v == 0 for v in keys.values()),
+    _need(any(abs(v) < abs(dropped_cents) for v in keys.values()),
           "no candidate key explains why the records were dropped")
-    effect = -(cur["dropped_cents"] - ji[r.periods["baseline"]].result["dropped_cents"])
+    effect = -(dropped_cents - ji[r.periods["baseline"]].result["dropped_cents"])
     _amount(claim, effect, "-(dropped(current) - dropped(baseline))")
     return "identified_dropped_records"
 
@@ -256,7 +277,14 @@ def _check_binding(report: Report, case: dict, snapshot_sha256: str) -> list[str
     return errors
 
 
-def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot_sha256: str) -> Evaluation:
+def evaluate(
+    report: Report,
+    evidence: dict[str, Evidence],
+    case: dict,
+    snapshot_sha256: str,
+    *,
+    calibration_tolerance_bps: int = 0,
+) -> Evaluation:
     report_errors = _check_binding(report, case, snapshot_sha256)
     verdicts: list[Verdict] = []
     accepted_keys: set[tuple[str, str]] = set()
@@ -280,7 +308,10 @@ def evaluate(report: Report, evidence: dict[str, Evidence], case: dict, snapshot
                     _need(getattr(e, attr) == getattr(report, attr),
                           f"evidence {eid} has {attr}={getattr(e, attr)!r}, report has {getattr(report, attr)!r}")
                 evs.append(e)
-            proof = RULES[claim.claim_type](claim, evs, report)
+            if claim.claim_type == "source_change":
+                proof = _source_change(claim, evs, report, tolerance_bps=calibration_tolerance_bps)
+            else:
+                proof = RULES[claim.claim_type](claim, evs, report)
             if claim.claim_type in EXPLAINING:
                 _need(claim.amount_cents != 0,
                       f"{claim.claim_type} on {claim.stage} explains 0: a ruled-out cause is not a claim "

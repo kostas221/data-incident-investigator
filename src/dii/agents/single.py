@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from dii.agents.llm import FORMATS, Budget, BudgetExhausted, ToolResult
 from dii.claims import CLAIM_TYPES, Claim, Report
 from dii.evidence import STAGES, Investigation
-from dii.telemetry import span_agent, span_tool
+from dii.telemetry import record_llm_turn, span_agent, span_tool
 from dii.tools import TOOL_SPECS, Toolbox
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -206,33 +207,53 @@ def _content(out) -> str:
     return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
 
 
-def run_single_agent(inv: Investigation, llm, budget: Budget, max_turns: int = 25) -> tuple[Report, AgentRun]:
+def run_single_agent(
+    inv: Investigation,
+    llm,
+    budget: Budget,
+    max_turns: int = 25,
+    *,
+    initial_context: str | None = None,
+) -> tuple[Report, AgentRun]:
     toolbox = Toolbox(inv)
     chat = FORMATS[llm.provider](system_prompt(), [*TOOL_SPECS, SUBMIT_TOOL])
-    chat.add_user(alert_message(inv.case))
+    prompt_msg = alert_message(inv.case)
+    if initial_context:
+        prompt_msg = prompt_msg + "\n\nAlready gathered evidence (reuse these evidence_ids directly):\n" + initial_context
+    chat.add_user(prompt_msg)
     run = AgentRun(case_id=inv.case["case_id"], llm=llm.describe())
     claims: list[Claim] = []
     nudged = False
 
     llm_desc = llm.describe()
+    provider = str(llm_desc.get("provider") or "")
     with span_agent("single", case_id=inv.case["case_id"], arch="single",
-                    model=str(llm_desc.get("model") or ""), provider=str(llm_desc.get("provider") or "")):
+                    model=str(llm_desc.get("model") or ""), provider=provider) as agent_span:
         while True:
             if run.turns >= max_turns:
                 run.stop = "max_turns"
                 break
+            reservation = None
             try:
-                budget.check()
+                reservation = budget.reserve()
+                t_call = time.perf_counter()
                 raw = llm.create(chat.request())
+                call_dt = time.perf_counter() - t_call
             except BudgetExhausted as e:
+                budget.release(reservation)
                 run.stop, run.stop_detail = "budget_exhausted", str(e)
                 break
             except llm.api_errors as e:
+                budget.release(reservation)
                 run.stop, run.stop_detail = "api_error", _describe_error(e)
                 break
+            except BaseException:
+                budget.release(reservation)
+                raise
             turn = chat.parse(raw)
             run.turns += 1
-            budget.record(turn)
+            budget.settle(turn, reservation)
+            record_llm_turn(agent_span, turn, duration_s=call_dt, provider=provider)
             record = {"response": raw, "tool_results": []}
             run.transcript.append(record)
 

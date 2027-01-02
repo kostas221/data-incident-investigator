@@ -15,6 +15,7 @@ For a fair architecture comparison, keep one provider and one model for the whol
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import random
 import threading
@@ -337,14 +338,60 @@ class Budget:
     max_total_tokens: int = 150_000
     max_cost_usd: float = 1.00
     usage: Usage = field(default_factory=Usage)
+    reserve_per_call_tokens: int = 0
+    reserve_per_call_usd: float = 0.0
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+    _reserved_tokens: int = field(default=0, init=False, repr=False, compare=False)
+    _reserved_cost: Decimal = field(default_factory=lambda: Decimal("0"), init=False, repr=False, compare=False)
 
     def check(self) -> None:
         with self._lock:
-            if self.usage.total_tokens >= self.max_total_tokens:
-                raise BudgetExhausted(f"token budget {self.max_total_tokens} used ({self.usage.total_tokens})")
-            if self.usage.cost_usd >= self.max_cost_usd:
-                raise BudgetExhausted(f"cost budget ${self.max_cost_usd:.2f} used (${self.usage.cost_usd:.4f})")
+            eff_tokens = self.usage.total_tokens + self._reserved_tokens
+            eff_cost = self.usage._cost_decimal + self._reserved_cost
+            if eff_tokens >= self.max_total_tokens:
+                raise BudgetExhausted(f"token budget {self.max_total_tokens} used ({eff_tokens})")
+            if eff_cost >= Decimal(str(self.max_cost_usd)):
+                raise BudgetExhausted(f"cost budget ${self.max_cost_usd:.2f} used (${float(eff_cost):.4f})")
+
+    def reserve(
+        self,
+        estimated_tokens: int | None = None,
+        estimated_cost_usd: float | None = None,
+    ) -> tuple[int, Decimal]:
+        """Atomically reserve budget before an in-flight LLM call to prevent parallel overspend races."""
+        est_tok = self.reserve_per_call_tokens if estimated_tokens is None else max(int(estimated_tokens), 0)
+        est_cost = Decimal(str(self.reserve_per_call_usd if estimated_cost_usd is None else max(float(estimated_cost_usd), 0.0)))
+        max_cost = Decimal(str(self.max_cost_usd))
+        with self._lock:
+            cur_tok = self.usage.total_tokens + self._reserved_tokens
+            cur_cost = self.usage._cost_decimal + self._reserved_cost
+            if cur_tok >= self.max_total_tokens or (est_tok > 0 and cur_tok + est_tok > self.max_total_tokens):
+                raise BudgetExhausted(f"token budget {self.max_total_tokens} used ({cur_tok} + {est_tok} est)")
+            if cur_cost >= max_cost or (est_cost > 0 and cur_cost + est_cost > max_cost):
+                raise BudgetExhausted(
+                    f"cost budget ${self.max_cost_usd:.2f} used (${float(cur_cost):.4f} + ${float(est_cost):.4f} est)"
+                )
+            self._reserved_tokens += est_tok
+            self._reserved_cost += est_cost
+            return est_tok, est_cost
+
+    def release(self, reservation: tuple[int, Decimal] | None) -> None:
+        """Release an unused reservation (e.g. on API error, timeout, or cancellation)."""
+        if reservation is None:
+            return
+        est_tok, est_cost = reservation
+        with self._lock:
+            self._reserved_tokens = max(0, self._reserved_tokens - est_tok)
+            self._reserved_cost = max(Decimal("0"), self._reserved_cost - est_cost)
+
+    def settle(self, turn: Turn, reservation: tuple[int, Decimal] | None = None) -> None:
+        """Atomically release a reservation and record the completed turn's actual usage."""
+        with self._lock:
+            if reservation is not None:
+                est_tok, est_cost = reservation
+                self._reserved_tokens = max(0, self._reserved_tokens - est_tok)
+                self._reserved_cost = max(Decimal("0"), self._reserved_cost - est_cost)
+            self.usage.add(turn)
 
     def record(self, turn: Turn) -> None:
         with self._lock:
@@ -446,9 +493,22 @@ class LiveAnthropicLLM:
     async def aclose(self) -> None:
         aclient = getattr(self, "_aclient", None)
         if aclient is not None:
-            await aclient.close()
+            aloop = getattr(self, "_aloop", None)
+            try:
+                cur_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                cur_loop = None
+            if aloop is None or cur_loop is aloop:
+                await aclient.close()
             self._aclient = None
             self._aloop = None
+
+    @asynccontextmanager
+    async def session(self):
+        try:
+            yield self
+        finally:
+            await self.aclose()
 
 
 class LiveOpenAILLM:
@@ -525,9 +585,22 @@ class LiveOpenAILLM:
     async def aclose(self) -> None:
         aclient = getattr(self, "_aclient", None)
         if aclient is not None:
-            await aclient.close()
+            aloop = getattr(self, "_aloop", None)
+            try:
+                cur_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                cur_loop = None
+            if aloop is None or cur_loop is aloop:
+                await aclient.close()
             self._aclient = None
             self._aloop = None
+
+    @asynccontextmanager
+    async def session(self):
+        try:
+            yield self
+        finally:
+            await self.aclose()
 
 
 class ReplayLLM:

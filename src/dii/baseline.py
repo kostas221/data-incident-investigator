@@ -32,11 +32,28 @@ def investigate(inv: Investigation) -> Report:
     if src["status"] == "ok":
         control = {p: obs[p]["control_cents"] for p in (base, cur)}
         gap = {p: obs[p]["gap_cents"] for p in (base, cur)}
-        if control[cur] != control[base]:
-            claims.append(Claim("source_change", "source", control[cur] - control[base], src_ids))
         raw_load_gap = -(gap[cur] - gap[base]) - stg_effect
-        if raw_load_gap and not stg_effect:
-            claims.append(Claim("load_loss", "loaded", -(gap[cur] - gap[base]), src_ids))
+        raw_load_ids: list[str] = []
+        raw_load_obs: dict[str, dict] = {}
+        if stg_effect and raw_load_gap:
+            raw_evs = [inv.raw_load_totals(p) for p in (base, cur)]
+            if all(e.status == "ok" for e in raw_evs):
+                raw_load_ids = [e.evidence_id for e in raw_evs]
+                raw_load_obs = {e.period: e.result for e in raw_evs if e.period is not None}
+        if control[cur] != control[base]:
+            source_ev_ids = (
+                raw_load_ids
+                if (raw_load_ids and (raw_load_obs[base]["gap_cents"] == 0 or raw_load_obs[cur]["gap_cents"] == 0))
+                else src_ids
+            )
+            claims.append(Claim("source_change", "source", control[cur] - control[base], source_ev_ids))
+        if raw_load_gap:
+            if not stg_effect:
+                claims.append(Claim("load_loss", "loaded", -(gap[cur] - gap[base]), src_ids))
+            elif raw_load_ids:
+                actual_raw_gap = -(raw_load_obs[cur]["gap_cents"] - raw_load_obs[base]["gap_cents"])
+                if actual_raw_gap:
+                    claims.append(Claim("load_loss", "loaded", actual_raw_gap, raw_load_ids))
     elif src["status"] == "no_data":
         loaded = {p: obs[p]["loaded_cents"] for p in (base, cur)}
         if loaded[cur] != loaded[base]:
@@ -46,10 +63,8 @@ def investigate(inv: Investigation) -> Report:
                 compatible_explanations=["source_change", "load_loss"],
             ))
 
-    from dii.evidence import JOINS
-
     join_cache: dict[str, dict] = {}
-    for model in JOINS:  # fan-out needs no deployment: it can come from the data (a dimension row twice)
+    for model in inv.joins:  # fan-out needs no deployment: it can come from the data (a dimension row twice)
         joins = tb.inspect_join(model)
         join_cache[model] = joins
         if joins["status"] == "ok":

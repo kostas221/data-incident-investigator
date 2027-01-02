@@ -33,7 +33,7 @@ from dii.agents.single import CONTRACT, SUBMIT_TOOL, _describe_error, _parse_cla
 from dii.checks import summarize
 from dii.claims import Claim, Report
 from dii.evidence import STAGES, Investigation
-from dii.telemetry import span_agent, span_tool
+from dii.telemetry import record_llm_turn, span_agent, span_tool
 from dii.tools import TOOL_SPECS, Toolbox
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -236,18 +236,27 @@ class _Team:
         self._active_findings[task["task_id"]] = finding
         nudged = False
         while finding["turns"] < self.max_worker_turns:
+            reservation = None
             try:
-                self.budget.check()
+                reservation = self.budget.reserve()
+                t_call = time.perf_counter()
                 raw = await llm.acreate(chat.request())
+                call_dt = time.perf_counter() - t_call
             except BudgetExhausted as e:
+                self.budget.release(reservation)
                 finding["status"], finding["detail"] = "budget_exhausted", str(e)
                 return finding
             except llm.api_errors as e:
+                self.budget.release(reservation)
                 finding["status"], finding["detail"] = "api_error", _describe_error(e)
                 return finding
+            except BaseException:
+                self.budget.release(reservation)
+                raise
             turn = chat.parse(raw)
             finding["turns"] += 1
-            self.budget.record(turn)
+            self.budget.settle(turn, reservation)
+            record_llm_turn(None, turn, duration_s=call_dt, provider=str(getattr(llm, "provider", "")))
             record = {"task_id": task["task_id"], "response": raw, "tool_results": []}
             self.run.transcripts[worker].append(record)
             if turn.stop in ("refusal", "max_tokens", "api_error"):
@@ -306,6 +315,7 @@ class _Team:
                 try:
                     f = await asyncio.wait_for(self.run_worker(worker, task), timeout=self.worker_timeout_s)
                 except asyncio.TimeoutError:
+                    self.inv.interrupt()
                     partial = self._active_findings.get(task["task_id"], {})
                     f = {"finding_id": task["task_id"].replace("T", "F", 1), "task_id": task["task_id"],
                          "worker": worker, "round": task["round"], "question": task["question"], "status": "timeout",
@@ -405,16 +415,25 @@ class _Team:
         while True:
             if self.orch_turns >= self.max_orchestrator_turns:
                 return finish("max_turns")
+            reservation = None
             try:
-                self.budget.check()
+                reservation = self.budget.reserve()
+                t_call = time.perf_counter()
                 raw = await llm.acreate(self.orch.request())
+                call_dt = time.perf_counter() - t_call
             except BudgetExhausted as e:
+                self.budget.release(reservation)
                 return finish("budget_exhausted", str(e))
             except llm.api_errors as e:
+                self.budget.release(reservation)
                 return finish("api_error", _describe_error(e))
+            except BaseException:
+                self.budget.release(reservation)
+                raise
             turn = self.orch.parse(raw)
             self.orch_turns += 1
-            self.budget.record(turn)
+            self.budget.settle(turn, reservation)
+            record_llm_turn(None, turn, duration_s=call_dt, provider=str(getattr(llm, "provider", "")))
             record = {"round": round_, "response": raw, "tool_results": []}
             self.run.transcripts["orchestrator"].append(record)
             if turn.stop in ("refusal", "max_tokens", "api_error"):
@@ -436,7 +455,13 @@ class _Team:
                 elif tc.name == SUBMIT_TOOL["name"] and not submitted:
                     try:
                         parsed = _parse_claims(tc.input)
-                        _validate_evidence_ids(parsed, set(self.inv.evidence))
+                        visible_ids = {
+                            eid
+                            for f in state.get("findings", [])
+                            for eid in f.get("evidence_ids", [])
+                            if eid in self.inv.evidence
+                        }
+                        _validate_evidence_ids(parsed, visible_ids)
                     except ValueError as e:
                         results.append(ToolResult(tc.id, f"Invalid report: {e}. Fix it and call submit_report again.",
                                                   True))
@@ -504,9 +529,19 @@ async def arun_team(inv: Investigation, llms: dict, budget: Budget, mode: str = 
     llm_desc = llms["orchestrator"].describe()
     with span_agent(f"team_{mode}", case_id=inv.case["case_id"], arch=f"team_{mode}",
                     model=str(llm_desc.get("model") or ""), provider=str(llm_desc.get("provider") or "")):
-        state: dict[str, Any] = await team.graph().ainvoke(
-            {"round": 0, "tasks": [], "findings": [], "trace": []}, {"recursion_limit": 20}
-        )
+        try:
+            state: dict[str, Any] = await team.graph().ainvoke(
+                {"round": 0, "tasks": [], "findings": [], "trace": []}, {"recursion_limit": 20}
+            )
+        finally:
+            seen_ids: set[int] = set()
+            for client in llms.values():
+                if id(client) in seen_ids:
+                    continue
+                seen_ids.add(id(client))
+                aclose = getattr(client, "aclose", None)
+                if callable(aclose):
+                    await aclose()
     run = team.run
     run.rounds = state.get("round", 0)
     run.findings = state.get("findings", [])

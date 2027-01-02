@@ -17,13 +17,17 @@ import difflib
 import hashlib
 import json
 import re
+import threading
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import duckdb
 
+from dii.adapters.config import IncidentConfig, default_config
+from dii.adapters.warehouse import WarehouseAdapter
 from dii.snapshot import open_readonly, render_model_sql
 
 # stage -> (relation, measure column), in lineage order.
@@ -226,24 +230,60 @@ def sql_diff(before: str, after: str) -> dict:
 class Investigation:
     """Opens one case snapshot read-only and records evidence against it."""
 
-    def __init__(self, case_dir: Path | str):
+    def __init__(
+        self,
+        case_dir: Path | str,
+        *,
+        config: IncidentConfig | None = None,
+        adapter: WarehouseAdapter | None = None,
+    ):
         self.case_dir = Path(case_dir)
         self.case = json.loads((self.case_dir / "case.json").read_text(encoding="utf-8"))
         self.snapshot_path = safe_resolve(self.case_dir, self.case["snapshot"])
         self.snapshot_sha256 = sha256_file(self.snapshot_path)
+        self.config: IncidentConfig = config or default_config()
+        self.stages: dict[str, tuple[str, str]] = self.config.stage_map()
+        self.model_measures: dict[str, str] = self.config.model_measures()
+        self.joins: dict[str, dict] = self.config.join_map()
         self.evidence: dict[str, Evidence] = {}
+        self._adapter: WarehouseAdapter | None = adapter
         self._con_cm = None
         self.con: duckdb.DuckDBPyConnection | None = None
+        self._cursor_lock = threading.Lock()
+        self._active_cursors: set[Any] = set()
 
     def __enter__(self) -> "Investigation":
-        self._con_cm = open_readonly(self.snapshot_path)
-        self.con = self._con_cm.__enter__()
+        if self._adapter is None:
+            self._con_cm = open_readonly(self.snapshot_path)
+            self.con = self._con_cm.__enter__()
         return self
 
     def __exit__(self, *exc) -> None:
         if self._con_cm is not None:
             self._con_cm.__exit__(*exc)
+            self._con_cm = None
         self.con = None
+
+    def interrupt(self) -> None:
+        """Best-effort cancellation of any in-flight warehouse queries (e.g. on worker timeout)."""
+        if self._adapter is not None:
+            interrupt_fn = getattr(self._adapter, "interrupt", None)
+            if callable(interrupt_fn):
+                interrupt_fn()
+            return
+        with self._cursor_lock:
+            cursors = list(self._active_cursors)
+            con = self.con
+        for cur in cursors:
+            try:
+                cur.interrupt()
+            except Exception:
+                continue
+        if con is not None:
+            try:
+                con.interrupt()
+            except Exception:
+                return
 
     # -- bookkeeping -------------------------------------------------------------------------
 
@@ -273,16 +313,24 @@ class Investigation:
 
     def _q(self, ev: Evidence, sql: str, params: list | None = None) -> list[tuple]:
         """Execute and record one statement on an isolated cursor: SQL, typed params, columns and rows."""
-        if self.con is None:
-            raise RuntimeError("Investigation is not open (use `with Investigation(...) as inv:`)")
         params = params or []
-        cur = self.con.cursor()
-        try:
-            cur.execute(sql, params)
-            rows = cur.fetchall()
-            columns = [d[0] for d in cur.description]
-        finally:
-            cur.close()
+        if self._adapter is not None:
+            exec_sql = sql.replace("?", "%s") if getattr(self._adapter, "dialect", "duckdb") == "postgres" else sql
+            columns, rows = self._adapter.query(exec_sql, params)
+        else:
+            if self.con is None:
+                raise RuntimeError("Investigation is not open (use `with Investigation(...) as inv:`)")
+            cur = self.con.cursor()
+            with self._cursor_lock:
+                self._active_cursors.add(cur)
+            try:
+                cur.execute(sql, params)
+                rows = cur.fetchall()
+                columns = [d[0] for d in cur.description]
+            finally:
+                with self._cursor_lock:
+                    self._active_cursors.discard(cur)
+                cur.close()
         ev.queries.append({
             "sql": sql,
             "params": [encode_param(p) for p in params],
@@ -314,11 +362,29 @@ class Investigation:
             (out / f"{ev.evidence_id}.json").write_text(
                 json.dumps(ev.to_json(), indent=2, ensure_ascii=False), encoding="utf-8")
 
-    def _sum_rows(self, ev: Evidence, relation: str, measure: str, day: date) -> dict:
+    def _sum_rows(
+        self, ev: Evidence, relation: str, measure: str, day: date, date_col: str | None = None
+    ) -> dict:
+        col = date_col or self.config.date_column
         cents, rows = self._q(
-            ev, f"select coalesce(sum({measure}), 0), count(*) from {relation} where business_date = ?", [day]
+            ev, f"select coalesce(sum({measure}), 0), count(*) from {relation} where {col} = ?", [day]
         )[0]
         return {"cents": cents, "rows": rows}
+
+    def _raw_totals_sql(self) -> str:
+        cfg = self.config
+        return (
+            f"select coalesce(sum({cfg.raw_measure_sql}), 0), count(*) from {cfg.raw_orders_table}"
+            f" where {cfg.raw_filter_sql}"
+            f" and cast(timezone('{cfg.timezone}', {cfg.raw_timestamp_column}) as date) = ?"
+        )
+
+    def _control_table_parts(self) -> tuple[str, str]:
+        table = self.config.source_control_table
+        if "." in table:
+            schema, name = table.split(".", 1)
+            return schema, name
+        return "main", table
 
     # -- producers: one Evidence each -------------------------------------------------------
 
@@ -328,28 +394,30 @@ class Investigation:
 
         def fill(ev: Evidence) -> None:
             day = date.fromisoformat(period)
-            stages = {s: self._sum_rows(ev, rel, m, day) for s, (rel, m) in STAGES.items()}
+            stages = {
+                s: self._sum_rows(ev, rel, m, day, self.config.stage_date_column(s))
+                for s, (rel, m) in self.stages.items()
+            }
             if all(v["rows"] == 0 for v in stages.values()):
-                raise NoData(f"rows for business_date {period}", {"stages": stages})
+                raise NoData(f"rows for {self.config.date_column} {period}", {"stages": stages})
             ev.result = {"stages": stages}
 
         return self._record(ev, fill)
 
     def staging_reconciliation(self, period: str) -> Evidence:
         """Compare raw.orders (under the authoritative metric definition) against main.stg_orders."""
-        ev = self._new("staging_reconciliation", "stg_orders", period, {})
+        loaded_rel, loaded_measure = self.stages["loaded"]
+        loaded_model = loaded_rel.split(".")[-1]
+        ev = self._new("staging_reconciliation", loaded_model, period, {})
 
         def fill(ev: Evidence) -> None:
             day = date.fromisoformat(period)
-            raw_cents, raw_rows = self._q(
-                ev,
-                "select coalesce(sum(gross_cents - refund_cents), 0), count(*) from raw.orders"
-                " where status = 'completed' and cast(timezone('Europe/Athens', ordered_at) as date) = ?",
-                [day],
-            )[0]
-            stg = self._sum_rows(ev, "main.stg_orders", "net_cents", day)
+            raw_cents, raw_rows = self._q(ev, self._raw_totals_sql(), [day])[0]
+            stg = self._sum_rows(ev, loaded_rel, loaded_measure, day, self.config.stage_date_column("loaded"))
             if raw_rows == 0 and stg["rows"] == 0:
-                raise NoData(f"rows for business_date {period} in raw.orders/stg_orders")
+                raise NoData(
+                    f"rows for {self.config.date_column} {period} in {self.config.raw_orders_table}/{loaded_model}"
+                )
             ev.result = {
                 "raw_cents": raw_cents, "raw_rows": raw_rows,
                 "stg_cents": stg["cents"], "stg_rows": stg["rows"],
@@ -364,23 +432,58 @@ class Investigation:
 
         def fill(ev: Evidence) -> None:
             day = date.fromisoformat(period)
-            loaded = self._sum_rows(ev, *STAGES["loaded"], day)
+            loaded_rel, loaded_measure = self.stages["loaded"]
+            loaded = self._sum_rows(ev, loaded_rel, loaded_measure, day, self.config.stage_date_column("loaded"))
             result = {"control_cents": None, "loaded_cents": loaded["cents"], "loaded_rows": loaded["rows"],
                       "gap_cents": None}
+            ctrl_schema, ctrl_name = self._control_table_parts()
             has_table = self._q(
                 ev,
-                "select count(*) from information_schema.tables"
-                " where table_schema = 'source_control' and table_name = 'daily_totals'",
+                f"select count(*) from information_schema.tables"
+                f" where table_schema = '{ctrl_schema}' and table_name = '{ctrl_name}'",
             )[0][0]
             if not has_table:
-                raise NoData("source_control.daily_totals", result)
+                raise NoData(self.config.source_control_table, result)
             rows = self._q(
-                ev, "select net_revenue_cents from source_control.daily_totals where business_date = ?", [day]
+                ev,
+                f"select {self.config.source_control_measure_column} from {self.config.source_control_table}"
+                f" where {self.config.date_column} = ?",
+                [day],
             )
             if not rows:
-                raise NoData(f"source_control.daily_totals row for {period}", result)
+                raise NoData(f"{self.config.source_control_table} row for {period}", result)
             result["control_cents"] = rows[0][0]
             result["gap_cents"] = rows[0][0] - loaded["cents"]
+            ev.result = result
+
+        return self._record(ev, fill)
+
+    def raw_load_totals(self, period: str) -> Evidence:
+        """Independent control total vs raw.orders directly (separates ingestion load loss from staging SQL bugs)."""
+        ev = self._new("raw_load_totals", "loaded", period, {})
+
+        def fill(ev: Evidence) -> None:
+            day = date.fromisoformat(period)
+            raw_cents, raw_rows = self._q(ev, self._raw_totals_sql(), [day])[0]
+            result = {"control_cents": None, "raw_cents": raw_cents, "raw_rows": raw_rows, "gap_cents": None}
+            ctrl_schema, ctrl_name = self._control_table_parts()
+            has_table = self._q(
+                ev,
+                f"select count(*) from information_schema.tables"
+                f" where table_schema = '{ctrl_schema}' and table_name = '{ctrl_name}'",
+            )[0][0]
+            if not has_table:
+                raise NoData(self.config.source_control_table, result)
+            rows = self._q(
+                ev,
+                f"select {self.config.source_control_measure_column} from {self.config.source_control_table}"
+                f" where {self.config.date_column} = ?",
+                [day],
+            )
+            if not rows:
+                raise NoData(f"{self.config.source_control_table} row for {period}", result)
+            result["control_cents"] = rows[0][0]
+            result["gap_cents"] = rows[0][0] - raw_cents
             ev.result = result
 
         return self._record(ev, fill)
@@ -391,7 +494,8 @@ class Investigation:
 
         def fill(ev: Evidence) -> None:
             day = date.fromisoformat(period)
-            measure = MODEL_MEASURES[model]
+            measure = self.model_measures[model]
+            date_col = self.config.stage_date_column(model)
             dep = self.deployed_models.get(model)
             if dep is None:
                 raise NoData(f"a deployment of {model} in this case (no before/after SQL)")
@@ -400,12 +504,12 @@ class Investigation:
                 sql = render_model_sql(self._read(ev, dep[f"sql_{kind}"]))
                 cents, rows = self._q(
                     ev,
-                    f"select coalesce(sum({measure}), 0), count(*) from ({sql}) as v where business_date = ?",
+                    f"select coalesce(sum({measure}), 0), count(*) from ({sql}) as v where {date_col} = ?",
                     [day],
                 )[0]
                 out[kind] = {"cents": cents, "rows": rows}
             if out["before"]["rows"] == 0 and out["after"]["rows"] == 0:
-                raise NoData(f"rows for business_date {period} in either version of {model}")
+                raise NoData(f"rows for {date_col} {period} in either version of {model}")
             ev.result = {
                 "before_cents": out["before"]["cents"], "before_rows": out["before"]["rows"],
                 "after_cents": out["after"]["cents"], "after_rows": out["after"]["rows"],
@@ -419,18 +523,20 @@ class Investigation:
         ev = self._new("join_inspection", model, period, {})
 
         def fill(ev: Evidence) -> None:
-            if model not in JOINS:
-                raise ValueError(f"no join specification for {model}; known: {sorted(JOINS)}")
-            spec, key = JOINS[model], JOINS[model]["row_key"]
-            measure = MODEL_MEASURES.get(model, "net_cents")
+            if model not in self.joins:
+                raise ValueError(f"no join specification for {model}; known: {sorted(self.joins)}")
+            spec, key = self.joins[model], self.joins[model]["row_key"]
+            measure = self.model_measures.get(model, "net_cents")
+            date_col = self.config.stage_date_column(model)
+            down_rel = self.stages.get(model, (f"main.{model}", measure))[0]
             day = date.fromisoformat(period)
-            up = self._sum_rows(ev, spec["upstream"], measure, day)
+            up = self._sum_rows(ev, spec["upstream"], measure, day, date_col)
             if up["rows"] == 0:
-                raise NoData(f"upstream rows ({spec['upstream']}) for business_date {period}")
-            down = self._sum_rows(ev, f"main.{model}", measure, day)
+                raise NoData(f"upstream rows ({spec['upstream']}) for {date_col} {period}")
+            down = self._sum_rows(ev, down_rel, measure, day, date_col)
             dropped_cte = (
-                f"with dropped as (select u.* from {spec['upstream']} as u where u.business_date = ?"
-                f" and not exists (select 1 from main.{model} as m where m.{key} = u.{key}))"
+                f"with dropped as (select u.* from {spec['upstream']} as u where u.{date_col} = ?"
+                f" and not exists (select 1 from {down_rel} as m where m.{key} = u.{key}))"
             )
             kept = ",\n  ".join(
                 f"coalesce(sum(case when k_{k}.{k} is not null then d.{measure} end), 0) as kept_by_{k}"
@@ -451,10 +557,10 @@ class Investigation:
             dup_rows, dup_cents = self._q(
                 ev,
                 f"select coalesce(sum(d.n - 1), 0), coalesce(sum(d.sum_net - coalesce(u.net_cents, d.min_net)), 0) from ("
-                f"select {key}, count(*) as n, sum({measure}) as sum_net, min({measure}) as min_net from main.{model}"
-                f" where business_date = ? group by {key} having count(*) > 1) as d"
+                f"select {key}, count(*) as n, sum({measure}) as sum_net, min({measure}) as min_net from {down_rel}"
+                f" where {date_col} = ? group by {key} having count(*) > 1) as d"
                 f" left join (select {key}, sum({measure}) as net_cents from {spec['upstream']}"
-                f" where business_date = ? group by {key}) as u on u.{key} = d.{key}",
+                f" where {date_col} = ? group by {key}) as u on u.{key} = d.{key}",
                 [day, day],
             )[0]
             ev.result = {

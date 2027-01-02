@@ -10,14 +10,64 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from opentelemetry import trace
+from opentelemetry import metrics as otel_metrics, trace
 from opentelemetry.trace import Span, StatusCode
 
 TRACER_NAME = "dii.investigator"
+METER_NAME = "dii.investigator"
 
 
 def get_tracer() -> trace.Tracer:
     return trace.get_tracer(TRACER_NAME)
+
+
+def get_meter() -> otel_metrics.Meter:
+    return otel_metrics.get_meter(METER_NAME)
+
+
+def record_llm_turn(
+    span: Span | None,
+    turn: Any,
+    *,
+    duration_s: float | None = None,
+    provider: str = "",
+) -> None:
+    """Record per-turn LLM token usage and latency on OTel metrics + active span (no-op if unconfigured)."""
+    usage = getattr(turn, "usage", None) or {}
+    model = str(getattr(turn, "model", "") or "")
+    attrs = {"gen_ai.operation.name": "chat", "gen_ai.request.model": model}
+    if provider:
+        attrs["gen_ai.provider.name"] = provider
+    in_tok = int(usage.get("input", 0) or 0)
+    out_tok = int(usage.get("output", 0) or 0)
+    meter = get_meter()
+    token_hist = meter.create_histogram(
+        "gen_ai.client.token.usage",
+        unit="{token}",
+        description="Measures number of input and output tokens used per LLM call.",
+    )
+    if in_tok:
+        token_hist.record(in_tok, {**attrs, "gen_ai.token.type": "input"})
+    if out_tok:
+        token_hist.record(out_tok, {**attrs, "gen_ai.token.type": "output"})
+    if duration_s is not None and duration_s >= 0:
+        dur_hist = meter.create_histogram(
+            "gen_ai.client.operation.duration",
+            unit="s",
+            description="GenAI LLM client operation duration.",
+        )
+        dur_hist.record(float(duration_s), attrs)
+    if span is not None and span.is_recording():
+        span.add_event(
+            "gen_ai.llm.turn",
+            {
+                "gen_ai.request.model": model,
+                "gen_ai.usage.input_tokens": in_tok,
+                "gen_ai.usage.output_tokens": out_tok,
+                "gen_ai.response.finish_reason": str(getattr(turn, "stop", "")),
+                **({"gen_ai.client.operation.duration_s": round(float(duration_s), 4)} if duration_s is not None else {}),
+            },
+        )
 
 
 @contextmanager

@@ -27,6 +27,9 @@ def summarize(e) -> str:
     elif e.kind == "source_totals":
         control = "n/a" if r["control_cents"] is None else eur(r["control_cents"], False)
         body = f"control={control}  loaded={eur(r['loaded_cents'], False)}"
+    elif e.kind == "raw_load_totals":
+        control = "n/a" if r["control_cents"] is None else eur(r["control_cents"], False)
+        body = f"control={control}  raw={eur(r['raw_cents'], False)}  gap={eur(r['gap_cents']) if r['gap_cents'] is not None else 'n/a'}"
     elif e.kind == "staging_reconciliation":
         body = (f"raw={eur(r['raw_cents'], False)}  stg={eur(r['stg_cents'], False)}"
                 f"  effect={eur(r['effect_cents'])}")
