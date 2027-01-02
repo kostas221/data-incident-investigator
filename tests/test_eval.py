@@ -99,9 +99,10 @@ def test_source_change_is_measured_even_when_the_load_also_lost_rows(built_dev):
     cases, _ = built_dev
     with Investigation(cases / "case_008") as inv:
         st = [inv.source_totals(p).evidence_id for p in (BASE, CUR)]
+        rl = [inv.raw_load_totals(p).evidence_id for p in (BASE, CUR)]
         r = Report(inv.case["case_id"], inv.run_id, inv.snapshot_sha256, inv.metric,
                    {"baseline": BASE, "current": CUR}, inv.case["alert"]["delta_cents"],
-                   [Claim("source_change", "source", None, st), Claim("load_loss", "loaded", None, st)])
+                   [Claim("source_change", "source", None, st), Claim("load_loss", "loaded", None, rl)])
         e = evaluate(r, inv.evidence, inv.case, inv.snapshot_sha256)
     assert [(v.accepted, v.claim.amount_cents) for v in e.verdicts] == [(True, -400_000), (True, -300_000)]
 

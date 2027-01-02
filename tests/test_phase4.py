@@ -146,19 +146,20 @@ def test_mcp_server_streamable_http_and_security():
                 "Origin": "https://client.internal",
                 "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
             }
-            init = await client.post("/mcp", headers=headers, json={
+            init = await client.post("/mcp", headers={**headers, "Mcp-Method": "initialize"}, json={
                 "jsonrpc": "2.0", "id": 1, "method": "initialize",
                 "params": {"protocolVersion": MCP_PROTOCOL_VERSION},
             })
             assert init.status_code == 200
             assert init.json()["result"]["protocolVersion"] == MCP_PROTOCOL_VERSION
 
-            tools = await client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+            tools = await client.post("/mcp", headers={**headers, "Mcp-Method": "tools/list"},
+                                      json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
             names = {t["name"] for t in tools.json()["result"]["tools"]}
-            assert {"compare_metric", "check_source_totals", "inspect_staging", "inspect_join",
+            assert {"compare_metric", "check_source_totals", "check_raw_load", "inspect_staging", "inspect_join",
                     "get_lineage_and_runs", "get_model_diff", "compare_model_versions"} == names
 
-            call = await client.post("/mcp", headers=headers, json={
+            call = await client.post("/mcp", headers={**headers, "Mcp-Method": "tools/call", "Mcp-Name": "check_source_totals"}, json={
                 "jsonrpc": "2.0", "id": 3, "method": "tools/call",
                 "params": {"name": "check_source_totals", "arguments": {"case_id": "case_004"}},
             })
@@ -168,7 +169,7 @@ def test_mcp_server_streamable_http_and_security():
             assert obs["status"] == "ok" and obs["evidence_ids"]
 
             # Path traversal via case_id rejected
-            trav = await client.post("/mcp", headers=headers, json={
+            trav = await client.post("/mcp", headers={**headers, "Mcp-Method": "tools/call", "Mcp-Name": "check_source_totals"}, json={
                 "jsonrpc": "2.0", "id": 4, "method": "tools/call",
                 "params": {"name": "check_source_totals", "arguments": {"case_id": "../secret"}},
             })

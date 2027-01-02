@@ -48,13 +48,24 @@ def _append_audit(audit_log: Path | None, entry: dict[str, Any]) -> None:
             f.write(json.dumps(chained, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def investigate_case_service(case_dir: Path, config: IncidentConfig) -> dict[str, Any]:
+def investigate_case_service(
+    case_dir: Path,
+    config: IncidentConfig,
+    *,
+    adapter: Any = None,
+) -> dict[str, Any]:
     """Run deterministic baseline investigation with OTel GenAI tracing and owner routing."""
     case_meta = json.loads((case_dir / "case.json").read_text(encoding="utf-8"))
     with span_agent("baseline", case_id=case_meta["case_id"], arch="baseline", model="deterministic") as span:
-        with Investigation(case_dir) as inv:
+        with Investigation(case_dir, config=config, adapter=adapter) as inv:
             report = baseline_mod.investigate(inv)
-            ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
+            ev = evaluate(
+                report,
+                inv.evidence,
+                inv.case,
+                inv.snapshot_sha256,
+                calibration_tolerance_bps=config.calibration_tolerance_bps,
+            )
             record_evaluation(span, ev)
             routing = route_evaluation(ev, inv.case["alert"], config)
             report_json = report.to_json()

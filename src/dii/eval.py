@@ -26,7 +26,7 @@ from pathlib import Path
 
 from dii import baseline as baseline_mod
 from dii.agents import cli as agent_cli
-from dii.agents.llm import Budget, ReplayLLM, Usage
+from dii.agents.llm import Budget, ReplayLLM
 from dii.agents.single import SUBMIT_TOOL, run_single_agent, system_prompt
 from dii.agents.team import ASSIGN_TOOL, REPORT_FINDING_TOOL, ROLES, orchestrator_system, run_team, worker_system
 from dii.claims import evaluate, eur
@@ -154,13 +154,26 @@ def run_one(case_dir: Path, arch: str, llm_or_llms, budget: Budget, solutions: P
                                             "stop": "deterministic", "usage": b.usage.to_json()},
             })()
         elif arch == "hybrid":
-            report = baseline_mod.investigate(inv)
-            ev = evaluate(report, inv.evidence, inv.case, inv.snapshot_sha256)
-            if ev.status == "fully_explained":
+            base_report = baseline_mod.investigate(inv)
+            base_ev = evaluate(base_report, inv.evidence, inv.case, inv.snapshot_sha256)
+            missing_covered = sum(
+                v.claim.amount_cents or 0
+                for v in base_ev.accepted
+                if v.claim.claim_type == "insufficient_evidence"
+            )
+            # If baseline already fully explained the alert OR accounted for the entire residual via a
+            # proven missing observation (e.g. missing source_control table), no LLM call can improve it.
+            baseline_complete = base_ev.status == "fully_explained" or (
+                base_ev.unexplained_cents != 0 and missing_covered == base_ev.unexplained_cents
+            )
+            if baseline_complete:
+                report = base_report
                 run = type("_HybridBaselineRun", (), {
-                    "stop": "deterministic", "rounds": 0, "trace": [], "tool_calls": list(inv.evidence),
+                    "stop": "deterministic", "branch": "baseline_complete",
+                    "rounds": 0, "trace": [], "tool_calls": list(inv.evidence),
                     "summary": lambda self, b: {"case_id": inv.case["case_id"],
                                                 "architecture": "hybrid_baseline_single",
+                                                "branch": "baseline_complete",
                                                 "stop": "deterministic", "usage": b.usage.to_json()},
                 })()
             else:
@@ -169,7 +182,24 @@ def run_one(case_dir: Path, arch: str, llm_or_llms, budget: Budget, solutions: P
                 gathered = "\n".join(
                     f"- [{eid}] {summarize_evidence(e)}" for eid, e in inv.evidence.items()
                 )
-                report, run = run_single_agent(inv, llm_or_llms, budget, initial_context=gathered or None)
+                llm_report, llm_run = run_single_agent(inv, llm_or_llms, budget, initial_context=gathered or None)
+                llm_ev = evaluate(llm_report, inv.evidence, inv.case, inv.snapshot_sha256)
+                base_keys = {(v.claim.claim_type, v.claim.stage) for v in base_ev.accepted}
+                llm_keys = {(v.claim.claim_type, v.claim.stage) for v in llm_ev.accepted}
+                llm_rejected = len(llm_ev.verdicts) - len(llm_ev.accepted)
+                improves_baseline = (
+                    llm_run.stop == "submitted"
+                    and llm_ev.status != "rejected_report"
+                    and llm_rejected == 0
+                    and abs(llm_ev.unexplained_cents) < abs(base_ev.unexplained_cents)
+                    and base_keys <= llm_keys
+                )
+                if improves_baseline:
+                    report, run = llm_report, llm_run
+                    run.branch = "hybrid_llm"  # type: ignore[attr-defined]
+                else:
+                    report, run = base_report, llm_run
+                    run.branch = "baseline_fallback"  # type: ignore[attr-defined]
         elif arch == "single":
             report, run = run_single_agent(inv, llm_or_llms, budget)
         else:
@@ -206,12 +236,43 @@ def result_row(spec: dict, arch: str, attempt: int, run, ev, graded: dict, budge
     }
 
 
-def _replay_llms(transcript: dict, arch: str):
+def _replay_llms(transcript: dict | None, arch: str):
+    if transcript is None:
+        return None
     provider = transcript.get("llm", {}).get("provider", "anthropic")
-    if arch == "single":
+    if arch in ("single", "hybrid"):
         return ReplayLLM([c["response"] for c in transcript["calls"]], provider=provider)
     return {r: ReplayLLM([c["response"] for c in transcript["roles"][r]], provider=provider, label=f"replay-{r}")
             for r in ROLES}
+
+
+def _save_deterministic_run(run_dir: Path, inv: Investigation, run, budget: Budget, report, ev, graded) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "case_id": inv.case["case_id"],
+        "architecture": run.summary(budget).get("architecture"),
+        "branch": getattr(run, "branch", "deterministic"),
+        "stop": getattr(run, "stop", "deterministic"),
+        "has_transcript": False,
+        "usage": budget.usage.to_json(),
+    }
+    (run_dir / "run_meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    (run_dir / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False), encoding="utf-8")
+    (run_dir / "evaluation.json").write_text(
+        json.dumps(
+            {
+                "status": ev.status,
+                "explained_cents": ev.explained_cents,
+                "unexplained_cents": ev.unexplained_cents,
+                "report_errors": ev.report_errors,
+            },
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    if graded is not None:
+        (run_dir / "grade.json").write_text(json.dumps(graded, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def execute(plan: list[tuple[dict, str, int]], make_llm, out: Path, args, prices: dict | None,
@@ -237,13 +298,31 @@ def execute(plan: list[tuple[dict, str, int]], make_llm, out: Path, args, prices
                   f"{len(plan) - i + 1} runs not started")
             break
         case_dir = args.cases_dir / spec["case_id"]
-        budget = Budget(max_total_tokens=args.max_total_tokens, max_cost_usd=args.max_cost_usd, usage=Usage(prices=prices))
+        is_live = bool(getattr(args, "live", False)) and arch != "baseline"
+        budget = agent_cli.build_budget(args.max_total_tokens, args.max_cost_usd, prices, live=is_live)
         llm_obj = None if arch == "baseline" else make_llm(spec, arch, attempt)
         inv, run, report, ev, graded, seconds = run_one(case_dir, arch, llm_obj, budget,
                                                         args.solutions, args.worker_timeout)
         run_dir = out / "runs" / spec["case_id"] / ALL_ARCHS[arch] / f"a{attempt}"
-        if arch in ARCHS and getattr(run, "stop", None) != "deterministic":
+        has_transcript = hasattr(run, "transcript") or hasattr(run, "transcripts")
+        if has_transcript and getattr(run, "stop", None) != "deterministic":
             agent_cli.save_run(run_dir, inv, run, budget, report, ev, graded)
+            (run_dir / "run_meta.json").write_text(
+                json.dumps(
+                    {
+                        "case_id": inv.case["case_id"],
+                        "arch": arch,
+                        "branch": getattr(run, "branch", arch),
+                        "stop": run.stop,
+                        "has_transcript": True,
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+        else:
+            _save_deterministic_run(run_dir, inv, run, budget, report, ev, graded)
         row = result_row(spec, arch, attempt, run, ev, graded, budget, seconds, run_dir.relative_to(out))
         rows.append(row)
         spent += row["cost_usd"]
@@ -516,8 +595,16 @@ def main(argv: list[str] | None = None) -> None:
         meta_src = json.loads((src / "meta.json").read_text(encoding="utf-8"))
         old_rows = [json.loads(line) for line in (src / "results.jsonl").read_text(encoding="utf-8").splitlines() if line]
         specs = load_specs()
-        transcripts = {(r["case_id"], r["arch"], r["attempt"]):
-                       json.loads((src / r["run_dir"] / "transcript.json").read_text(encoding="utf-8")) for r in old_rows}
+        transcripts: dict[tuple[str, str, int], dict | None] = {}
+        for r in old_rows:
+            key = (r["case_id"], r["arch"], r["attempt"])
+            t_path = src / r["run_dir"] / "transcript.json"
+            if t_path.exists():
+                transcripts[key] = json.loads(t_path.read_text(encoding="utf-8"))
+            elif r["arch"] in ("baseline", "hybrid") or r.get("stop") == "deterministic":
+                transcripts[key] = None
+            else:
+                raise FileNotFoundError(f"Missing transcript for recorded run {key}: {t_path}")
         plan = [(specs[r["case_id"]], r["arch"], r["attempt"]) for r in old_rows]
         args.max_total_tokens, args.max_cost_usd = meta_src["max_total_tokens"], meta_src["max_cost_usd"]
         args.max_eval_cost_usd = None

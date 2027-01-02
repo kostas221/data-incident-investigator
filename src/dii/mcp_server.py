@@ -204,6 +204,37 @@ async def _read_body(receive, max_bytes: int = MAX_BODY_BYTES) -> bytes:
             return b"".join(chunks)
 
 
+def _validate_mcp_headers(headers: list[tuple[bytes, bytes]], payload: dict[str, Any]) -> str | None:
+    """Enforce MCP 2026-07-28 header-to-body consistency while preserving legacy 2025-11-25 compatibility."""
+    proto = _header(headers, "mcp-protocol-version")
+    method = payload.get("method")
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+    meta_proto = meta.get("io.modelcontextprotocol/protocolVersion")
+    if proto and meta_proto is not None and str(meta_proto) != proto:
+        return f"protocol_version_mismatch: header={proto} body={meta_proto}"
+
+    hdr_method = _header(headers, "mcp-method")
+    if proto == MCP_PROTOCOL_VERSION:
+        if not hdr_method:
+            return "missing_mcp_method_header"
+        if isinstance(method, str) and hdr_method != method:
+            return f"mcp_method_mismatch: header={hdr_method} body={method}"
+    elif hdr_method is not None and isinstance(method, str) and hdr_method != method:
+        return f"mcp_method_mismatch: header={hdr_method} body={method}"
+
+    hdr_name = _header(headers, "mcp-name")
+    body_name = params.get("name") if isinstance(params.get("name"), str) else None
+    if proto == MCP_PROTOCOL_VERSION and method in ("tools/call", "prompts/get"):
+        if not hdr_name:
+            return "missing_mcp_name_header"
+        if body_name is not None and hdr_name != body_name:
+            return f"mcp_name_mismatch: header={hdr_name} body={body_name}"
+    elif hdr_name is not None and body_name is not None and hdr_name != body_name:
+        return f"mcp_name_mismatch: header={hdr_name} body={body_name}"
+    return None
+
+
 def create_mcp_asgi(cases_dir: Path | str, auth: MCPAuthConfig | None = None):
     """Create a standalone stateless Streamable HTTP MCP ASGI app."""
     cases_root = Path(cases_dir)
@@ -252,6 +283,11 @@ def create_mcp_asgi(cases_dir: Path | str, auth: MCPAuthConfig | None = None):
             await _send_json(send, 400, {"jsonrpc": "2.0", "id": None,
                                            "error": {"code": -32700, "message": "Parse error"}})
             return
+        if isinstance(payload, dict):
+            hdr_err = _validate_mcp_headers(headers, payload)
+            if hdr_err is not None:
+                await _send_json(send, 400, {"error": hdr_err})
+                return
         response = await asyncio.to_thread(handle_rpc, payload, cases_root)
         await _send_json(send, 200, response)
 

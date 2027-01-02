@@ -369,7 +369,7 @@ class Investigation:
         cents, rows = self._q(
             ev, f"select coalesce(sum({measure}), 0), count(*) from {relation} where {col} = ?", [day]
         )[0]
-        return {"cents": cents, "rows": rows}
+        return {"cents": int(cents), "rows": int(rows)}
 
     def _raw_totals_sql(self) -> str:
         cfg = self.config
@@ -413,6 +413,7 @@ class Investigation:
         def fill(ev: Evidence) -> None:
             day = date.fromisoformat(period)
             raw_cents, raw_rows = self._q(ev, self._raw_totals_sql(), [day])[0]
+            raw_cents, raw_rows = int(raw_cents), int(raw_rows)
             stg = self._sum_rows(ev, loaded_rel, loaded_measure, day, self.config.stage_date_column("loaded"))
             if raw_rows == 0 and stg["rows"] == 0:
                 raise NoData(
@@ -452,8 +453,8 @@ class Investigation:
             )
             if not rows:
                 raise NoData(f"{self.config.source_control_table} row for {period}", result)
-            result["control_cents"] = rows[0][0]
-            result["gap_cents"] = rows[0][0] - loaded["cents"]
+            result["control_cents"] = int(rows[0][0])
+            result["gap_cents"] = int(rows[0][0]) - loaded["cents"]
             ev.result = result
 
         return self._record(ev, fill)
@@ -465,6 +466,7 @@ class Investigation:
         def fill(ev: Evidence) -> None:
             day = date.fromisoformat(period)
             raw_cents, raw_rows = self._q(ev, self._raw_totals_sql(), [day])[0]
+            raw_cents, raw_rows = int(raw_cents), int(raw_rows)
             result = {"control_cents": None, "raw_cents": raw_cents, "raw_rows": raw_rows, "gap_cents": None}
             ctrl_schema, ctrl_name = self._control_table_parts()
             has_table = self._q(
@@ -482,8 +484,8 @@ class Investigation:
             )
             if not rows:
                 raise NoData(f"{self.config.source_control_table} row for {period}", result)
-            result["control_cents"] = rows[0][0]
-            result["gap_cents"] = rows[0][0] - raw_cents
+            result["control_cents"] = int(rows[0][0])
+            result["gap_cents"] = int(rows[0][0]) - raw_cents
             ev.result = result
 
         return self._record(ev, fill)
@@ -507,7 +509,7 @@ class Investigation:
                     f"select coalesce(sum({measure}), 0), count(*) from ({sql}) as v where {date_col} = ?",
                     [day],
                 )[0]
-                out[kind] = {"cents": cents, "rows": rows}
+                out[kind] = {"cents": int(cents), "rows": int(rows)}
             if out["before"]["rows"] == 0 and out["after"]["rows"] == 0:
                 raise NoData(f"rows for {date_col} {period} in either version of {model}")
             ev.result = {
@@ -566,10 +568,10 @@ class Investigation:
             ev.result = {
                 "upstream_cents": up["cents"], "upstream_rows": up["rows"],
                 "downstream_cents": down["cents"], "downstream_rows": down["rows"],
-                "dropped_count": row[0], "dropped_cents": row[1],
-                "kept_by_key_cents": dict(zip(spec["keys"], row[2:], strict=True)),
+                "dropped_count": int(row[0]), "dropped_cents": int(row[1]),
+                "kept_by_key_cents": dict(zip(spec["keys"], (int(x) for x in row[2:]), strict=True)),
                 "dropped_sample": sample,
-                "duplicated_rows": dup_rows, "duplicated_cents": dup_cents,
+                "duplicated_rows": int(dup_rows), "duplicated_cents": int(dup_cents),
             }
 
         return self._record(ev, fill)

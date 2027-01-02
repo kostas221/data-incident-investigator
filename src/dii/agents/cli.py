@@ -142,6 +142,22 @@ def save_run(out: Path, inv: Investigation, run, budget: Budget, report, ev, gra
     inv.save(out / "evidence")
 
 
+def build_budget(
+    max_total_tokens: int,
+    max_cost_usd: float,
+    prices: dict | None,
+    *,
+    live: bool = False,
+) -> Budget:
+    """Create a run Budget; live API runs enforce conservative pre-call token/USD reservation and output capping."""
+    return Budget(
+        max_total_tokens=max_total_tokens,
+        max_cost_usd=max_cost_usd,
+        usage=Usage(prices=prices),
+        enforce_request_reservation=bool(live),
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Run one architecture on one case.")
     parser.add_argument("case", type=Path, help="case directory, e.g. cases/case_001")
@@ -179,8 +195,7 @@ def main(argv: list[str] | None = None) -> None:
                                    label=f"replay-{role}") for role in ROLES}
         prices = prices or recorded.get("prices_per_mtok")
 
-    budget = Budget(max_total_tokens=args.max_total_tokens, max_cost_usd=args.max_cost_usd,
-                    usage=Usage(prices=prices))
+    budget = build_budget(args.max_total_tokens, args.max_cost_usd, prices, live=bool(args.live))
     with Investigation(args.case) as inv:
         if args.arch == "single":
             report, run = run_single_agent(inv, llm, budget, max_turns=args.max_turns)

@@ -340,9 +340,64 @@ class Budget:
     usage: Usage = field(default_factory=Usage)
     reserve_per_call_tokens: int = 0
     reserve_per_call_usd: float = 0.0
+    enforce_request_reservation: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
     _reserved_tokens: int = field(default=0, init=False, repr=False, compare=False)
     _reserved_cost: Decimal = field(default_factory=lambda: Decimal("0"), init=False, repr=False, compare=False)
+
+    def _pricing_for(self, model: str) -> tuple[Decimal, Decimal] | None:
+        if self.usage.prices:
+            return Decimal(str(self.usage.prices["input"])), Decimal(str(self.usage.prices["output"]))
+        if model in PRICES:
+            p_in, p_out, _ = PRICES[model]
+            return Decimal(str(p_in)), Decimal(str(p_out))
+        return None
+
+    def reserve_for_request(
+        self,
+        request: dict,
+        *,
+        model: str = "",
+        max_output_tokens: int = 0,
+    ) -> tuple[tuple[int, Decimal], int]:
+        """Conservatively estimate input+output tokens & worst-case USD before calling an LLM.
+
+        Caps `max_output_tokens` to fit the remaining token and cost budget so concurrent calls
+        cannot race past `max_total_tokens` or `max_cost_usd`.
+        """
+        serialized = json.dumps(request, ensure_ascii=False, default=str)
+        est_in = max(1, len(serialized) // 4)
+        pricing = self._pricing_for(model)
+        max_cost = Decimal(str(self.max_cost_usd))
+        with self._lock:
+            cur_tok = self.usage.total_tokens + self._reserved_tokens
+            cur_cost = self.usage._cost_decimal + self._reserved_cost
+            rem_tok = self.max_total_tokens - cur_tok
+            if rem_tok <= 0 or est_in > rem_tok:
+                raise BudgetExhausted(f"token budget {self.max_total_tokens} used ({cur_tok} + {est_in} est input)")
+            rem_out_by_tok = max(0, rem_tok - est_in)
+            capped_out = min(max(int(max_output_tokens), 0), rem_out_by_tok) if max_output_tokens > 0 else rem_out_by_tok
+
+            est_cost = Decimal("0")
+            if pricing is not None:
+                p_in, p_out = pricing
+                in_cost = (Decimal(est_in) * p_in) / Decimal("1000000")
+                rem_cost = max_cost - cur_cost
+                if rem_cost <= 0 or in_cost > rem_cost:
+                    raise BudgetExhausted(
+                        f"cost budget ${self.max_cost_usd:.2f} used (${float(cur_cost):.4f} + ${float(in_cost):.4f} est)"
+                    )
+                if p_out > 0:
+                    max_out_by_cost = int(((rem_cost - in_cost) * Decimal("1000000")) // p_out)
+                    capped_out = min(capped_out, max(0, max_out_by_cost))
+                est_cost = in_cost + (Decimal(capped_out) * p_out) / Decimal("1000000")
+            elif cur_cost >= max_cost:
+                raise BudgetExhausted(f"cost budget ${self.max_cost_usd:.2f} used (${float(cur_cost):.4f})")
+
+            est_tok = est_in + capped_out
+            self._reserved_tokens += est_tok
+            self._reserved_cost += est_cost
+            return (est_tok, est_cost), capped_out
 
     def check(self) -> None:
         with self._lock:
@@ -456,14 +511,15 @@ class LiveAnthropicLLM:
         return {"provider": self.provider, "mode": "live", "model": self.model, "effort": self.effort,
                 "max_tokens": self.max_tokens, "fallbacks": "default" if self.fallbacks else None}
 
-    def create(self, request: dict) -> dict:
+    def create(self, request: dict, *, max_output_tokens: int | None = None) -> dict:
         kwargs = {}
         if self.fallbacks:
             # On a safety decline the API reruns the request on a fallback model.
             kwargs = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+        eff_max = self.max_tokens if max_output_tokens is None else max(1, min(self.max_tokens, int(max_output_tokens)))
         response = _call_with_retry(
             lambda: self.client.beta.messages.create(
-                model=self.model, max_tokens=self.max_tokens, output_config={"effort": self.effort},
+                model=self.model, max_tokens=eff_max, output_config={"effort": self.effort},
                 cache_control={"type": "ephemeral"}, **request, **kwargs,
             ),
             self.api_errors,
@@ -471,7 +527,7 @@ class LiveAnthropicLLM:
         )
         return response.to_dict()
 
-    async def acreate(self, request: dict) -> dict:
+    async def acreate(self, request: dict, *, max_output_tokens: int | None = None) -> dict:
         """Async variant: cancelling it (worker timeout) cancels the HTTP request."""
         import anthropic
 
@@ -480,9 +536,10 @@ class LiveAnthropicLLM:
             self._aclient = anthropic.AsyncAnthropic(timeout=self.timeout, max_retries=0)
             self._aloop = loop
         kwargs = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if self.fallbacks else {}
+        eff_max = self.max_tokens if max_output_tokens is None else max(1, min(self.max_tokens, int(max_output_tokens)))
         response = await _acall_with_retry(
             lambda: self._aclient.beta.messages.create(
-                model=self.model, max_tokens=self.max_tokens, output_config={"effort": self.effort},
+                model=self.model, max_tokens=eff_max, output_config={"effort": self.effort},
                 cache_control={"type": "ephemeral"}, **request, **kwargs,
             ),
             self.api_errors,
@@ -533,14 +590,19 @@ class LiveOpenAILLM:
                 "max_output_tokens": self.max_output_tokens, "reasoning_effort": self.reasoning_effort,
                 "store": self.store if self.api == "responses" else None}
 
-    def create(self, request: dict) -> dict:
+    def create(self, request: dict, *, max_output_tokens: int | None = None) -> dict:
+        eff_max = (
+            self.max_output_tokens
+            if max_output_tokens is None
+            else max(1, min(self.max_output_tokens, int(max_output_tokens)))
+        )
         if self.api == "responses":
             kwargs = {"store": self.store}
             if self.reasoning_effort:
                 kwargs["reasoning"] = {"effort": self.reasoning_effort}
             response = _call_with_retry(
                 lambda: self.client.responses.create(
-                    model=self.model, max_output_tokens=self.max_output_tokens, **request, **kwargs),
+                    model=self.model, max_output_tokens=eff_max, **request, **kwargs),
                 self.api_errors,
                 self.max_retries,
             )
@@ -548,16 +610,21 @@ class LiveOpenAILLM:
             kwargs = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
             response = _call_with_retry(
                 lambda: self.client.chat.completions.create(
-                    model=self.model, max_completion_tokens=self.max_output_tokens, **request, **kwargs),
+                    model=self.model, max_completion_tokens=eff_max, **request, **kwargs),
                 self.api_errors,
                 self.max_retries,
             )
         return response.model_dump(mode="json", exclude_none=True)
 
-    async def acreate(self, request: dict) -> dict:
+    async def acreate(self, request: dict, *, max_output_tokens: int | None = None) -> dict:
         """Async variant: cancelling it (worker timeout) cancels the HTTP request."""
         import openai
 
+        eff_max = (
+            self.max_output_tokens
+            if max_output_tokens is None
+            else max(1, min(self.max_output_tokens, int(max_output_tokens)))
+        )
         loop = asyncio.get_running_loop()
         if getattr(self, "_aloop", None) is not loop:
             self._aclient = openai.AsyncOpenAI(timeout=self.timeout, max_retries=0)
@@ -568,7 +635,7 @@ class LiveOpenAILLM:
                 kwargs["reasoning"] = {"effort": self.reasoning_effort}
             response = await _acall_with_retry(
                 lambda: self._aclient.responses.create(
-                    model=self.model, max_output_tokens=self.max_output_tokens, **request, **kwargs),
+                    model=self.model, max_output_tokens=eff_max, **request, **kwargs),
                 self.api_errors,
                 self.max_retries,
             )
@@ -576,7 +643,7 @@ class LiveOpenAILLM:
             kwargs = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
             response = await _acall_with_retry(
                 lambda: self._aclient.chat.completions.create(
-                    model=self.model, max_completion_tokens=self.max_output_tokens, **request, **kwargs),
+                    model=self.model, max_completion_tokens=eff_max, **request, **kwargs),
                 self.api_errors,
                 self.max_retries,
             )

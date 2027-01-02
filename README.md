@@ -199,7 +199,7 @@ src/dii/
   baseline.py         Deterministic reference investigator (dii-check)
   builder.py          Scenario builder (DuckDB + dbt v2)
   evidence.py         Investigation & deterministic Evidence records
-  tools.py            Six read-only investigation tools
+  tools.py            Eight read-only investigation tools (including check_raw_load & inspect_staging)
   claims.py           Code-based Claim evaluator & renderer
   grading.py          Separate diagnosis vs evidence grading
   eval.py             Fair benchmark harness, freeze, sign test, replay (dii-eval)
@@ -209,7 +209,7 @@ src/dii/
     team.py           Architectures B (fixed) & C (dynamic) on LangGraph
 viewer/               Zero-backend static Agent Execution Viewer
 scenarios/specs/      8 development scenarios across 6 families
-scenarios/specs_eval/ Held-out evaluation split (currently empty)
+scenarios/specs_eval/ Held-out evaluation split (6 fault families: case_101-case_106)
 runs/                 Local live & replay artifacts (generated)
 demo/                 Synthetic snapshot, recorded tool calls and grading key
 benchmarks/           Development results and summary script
@@ -223,7 +223,7 @@ tests/                Automated test suite
 
 - **Blind independent evaluation pending.** `scenarios/specs_eval/` now holds 6 locally authored cases (`case_101`–`case_106`) across 6 new fault families, verified with `baseline`, `gpt-6-luna`, and `gpt-6.1-terra`. A larger blind third-party split is still needed before claiming broad generalization.
 - **Overlapping positive stage effects:** `claims.py` allows distinct `join_duplication` + negative SQL-change claims on the same stage (e.g., `case_104`), and blocks two positive claims (`join_duplication > 0` + `pipeline_* > 0`) on the same stage to prevent silent double counting.
-- **Simultaneous `staging_change` + `load_loss`:** `source_totals` still compares `source_control` against `main.stg_orders` rather than `raw.orders`, so `baseline.py` suppresses `load_loss` when `staging_change` is non-zero.
+- **Simultaneous `staging_change` + `load_loss`:** Handled cleanly via `raw_load_totals` (`check_raw_load`), which reconciles `source_control.daily_totals` directly against `raw.orders`; `claims.py` rejects bare `source_totals` as proof of `load_loss` unless paired with zero-effect `staging_reconciliation`.
 - **Cloud connectors & live integrations pending:** `WarehouseAdapter` supports DuckDB (sandboxed) and optional Postgres; BigQuery/Snowflake/MotherDuck, external OAuth 2.1 IdP, Slack/PagerDuty/Jira clients, and live OTLP collector tests remain future work.
 - **Stack note (Windows):** `dbt==2.0.13` bundles an older DuckDB driver than Python `duckdb==2.0.1`, so `builder.py` writes raw tables with `storage_compatibility_version='v1.4.0'`.
 

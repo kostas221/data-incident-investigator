@@ -35,11 +35,11 @@ def investigate(inv: Investigation) -> Report:
         raw_load_gap = -(gap[cur] - gap[base]) - stg_effect
         raw_load_ids: list[str] = []
         raw_load_obs: dict[str, dict] = {}
-        if stg_effect and raw_load_gap:
-            raw_evs = [inv.raw_load_totals(p) for p in (base, cur)]
-            if all(e.status == "ok" for e in raw_evs):
-                raw_load_ids = [e.evidence_id for e in raw_evs]
-                raw_load_obs = {e.period: e.result for e in raw_evs if e.period is not None}
+        if raw_load_gap:
+            raw_res = tb.check_raw_load()
+            if raw_res["status"] == "ok":
+                raw_load_ids = raw_res["evidence_ids"]
+                raw_load_obs = {p: raw_res["observation"][p] for p in (base, cur)}
         if control[cur] != control[base]:
             source_ev_ids = (
                 raw_load_ids
@@ -47,13 +47,10 @@ def investigate(inv: Investigation) -> Report:
                 else src_ids
             )
             claims.append(Claim("source_change", "source", control[cur] - control[base], source_ev_ids))
-        if raw_load_gap:
-            if not stg_effect:
-                claims.append(Claim("load_loss", "loaded", -(gap[cur] - gap[base]), src_ids))
-            elif raw_load_ids:
-                actual_raw_gap = -(raw_load_obs[cur]["gap_cents"] - raw_load_obs[base]["gap_cents"])
-                if actual_raw_gap:
-                    claims.append(Claim("load_loss", "loaded", actual_raw_gap, raw_load_ids))
+        if raw_load_gap and raw_load_ids:
+            actual_raw_gap = -(raw_load_obs[cur]["gap_cents"] - raw_load_obs[base]["gap_cents"])
+            if actual_raw_gap:
+                claims.append(Claim("load_loss", "loaded", actual_raw_gap, raw_load_ids))
     elif src["status"] == "no_data":
         loaded = {p: obs[p]["loaded_cents"] for p in (base, cur)}
         if loaded[cur] != loaded[base]:

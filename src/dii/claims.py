@@ -159,10 +159,20 @@ def _load_loss(claim: Claim, evs: list[Evidence], r: Report) -> str:
         gaps = {p: e.result["gap_cents"] for p, e in st.items()}
         _amount(claim, -(gaps[r.periods["current"]] - gaps[r.periods["baseline"]]), "change in source-raw load gap")
         return "raw_source_load_gap"
+    # Legacy source_totals compares source_control against stg_orders (POST-staging), so by itself it cannot
+    # distinguish ingestion load_loss from a staging SQL bug. It is only valid when paired with
+    # staging_reconciliation proving raw.orders and stg_orders agree across both periods.
     st = _per_period(evs, r, "source_totals", "source")
+    sr = _per_period(evs, r, "staging_reconciliation", None)
+    stg_effect = sr[r.periods["current"]].result["effect_cents"] - sr[r.periods["baseline"]].result["effect_cents"]
+    _need(
+        stg_effect == 0,
+        "staging_reconciliation shows raw.orders != stg_orders: use raw_load_totals to prove ingestion load_loss "
+        "separately from staging_change",
+    )
     gaps = {p: e.result["gap_cents"] for p, e in st.items()}
     _amount(claim, -(gaps[r.periods["current"]] - gaps[r.periods["baseline"]]), "change in source-load gap")
-    return "source_load_gap"
+    return "source_load_gap_reconciled"
 
 
 def _staging_change(claim: Claim, evs: list[Evidence], r: Report) -> str:

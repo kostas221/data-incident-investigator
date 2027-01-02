@@ -61,13 +61,13 @@ claim_type             stage                    evidence that proves it
 source_change          "source"                 check_source_totals for both periods: control total equals
                                                 loaded in at least one period (a load gap in the other period is a
                                                 separate load_loss); amount = change in the control total
-load_loss              "loaded"                 check_source_totals for both periods; amount = change in
-                                                (control - loaded)
+load_loss              "loaded"                 check_raw_load for both periods (control vs raw.orders directly),
+                                                OR check_source_totals + inspect_staging proving raw == stg;
+                                                amount = change in (control - raw)
 staging_change         "stg_orders"             inspect_staging for both periods: stg_orders differs from
                                                 raw.orders under the authoritative metric definition;
-                                                amount = change in (stg - raw). When staging_change explains
-                                                the source-to-stg gap, do NOT also claim load_loss for the
-                                                same gap (check_source_totals compares against stg_orders).
+                                                amount = change in (stg - raw). Use check_raw_load (not bare
+                                                check_source_totals) if load_loss also occurs alongside it.
 pipeline_change        a model name             compare_model_versions on that model for both periods:
                                                 before vs after SQL on the same data differ
 pipeline_join_change   a model name             EITHER get_model_diff showing only the join condition changed
@@ -235,9 +235,18 @@ def run_single_agent(
                 break
             reservation = None
             try:
-                reservation = budget.reserve()
-                t_call = time.perf_counter()
-                raw = llm.create(chat.request())
+                req_payload = chat.request()
+                if budget.enforce_request_reservation:
+                    llm_max_out = int(getattr(llm, "max_output_tokens", getattr(llm, "max_tokens", 0)) or 0)
+                    reservation, capped_out = budget.reserve_for_request(
+                        req_payload, model=str(llm_desc.get("model") or ""), max_output_tokens=llm_max_out
+                    )
+                    t_call = time.perf_counter()
+                    raw = llm.create(req_payload, max_output_tokens=capped_out) if capped_out > 0 else llm.create(req_payload)
+                else:
+                    reservation = budget.reserve()
+                    t_call = time.perf_counter()
+                    raw = llm.create(req_payload)
                 call_dt = time.perf_counter() - t_call
             except BudgetExhausted as e:
                 budget.release(reservation)

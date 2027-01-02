@@ -40,8 +40,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 WORKERS = {
     "data": {
-        "role": "the data worker: you investigate amounts, records, completeness, staging reconciliation and joins",
-        "tools": ["compare_metric", "check_source_totals", "inspect_staging", "inspect_join"],
+        "role": "the data worker: you investigate amounts, records, completeness, raw load, staging reconciliation and joins",
+        "tools": ["compare_metric", "check_source_totals", "check_raw_load", "inspect_staging", "inspect_join"],
     },
     "pipeline": {
         "role": "the pipeline worker: you investigate dependencies, dbt runs and SQL changes",
@@ -238,9 +238,19 @@ class _Team:
         while finding["turns"] < self.max_worker_turns:
             reservation = None
             try:
-                reservation = self.budget.reserve()
-                t_call = time.perf_counter()
-                raw = await llm.acreate(chat.request())
+                req_payload = chat.request()
+                if self.budget.enforce_request_reservation:
+                    llm_max_out = int(getattr(llm, "max_output_tokens", getattr(llm, "max_tokens", 0)) or 0)
+                    llm_model = str(getattr(llm, "model", "") or "")
+                    reservation, capped_out = self.budget.reserve_for_request(
+                        req_payload, model=llm_model, max_output_tokens=llm_max_out
+                    )
+                    t_call = time.perf_counter()
+                    raw = await llm.acreate(req_payload, max_output_tokens=capped_out) if capped_out > 0 else await llm.acreate(req_payload)
+                else:
+                    reservation = self.budget.reserve()
+                    t_call = time.perf_counter()
+                    raw = await llm.acreate(req_payload)
                 call_dt = time.perf_counter() - t_call
             except BudgetExhausted as e:
                 self.budget.release(reservation)
@@ -417,9 +427,19 @@ class _Team:
                 return finish("max_turns")
             reservation = None
             try:
-                reservation = self.budget.reserve()
-                t_call = time.perf_counter()
-                raw = await llm.acreate(self.orch.request())
+                req_payload = self.orch.request()
+                if self.budget.enforce_request_reservation:
+                    llm_max_out = int(getattr(llm, "max_output_tokens", getattr(llm, "max_tokens", 0)) or 0)
+                    llm_model = str(getattr(llm, "model", "") or "")
+                    reservation, capped_out = self.budget.reserve_for_request(
+                        req_payload, model=llm_model, max_output_tokens=llm_max_out
+                    )
+                    t_call = time.perf_counter()
+                    raw = await llm.acreate(req_payload, max_output_tokens=capped_out) if capped_out > 0 else await llm.acreate(req_payload)
+                else:
+                    reservation = self.budget.reserve()
+                    t_call = time.perf_counter()
+                    raw = await llm.acreate(req_payload)
                 call_dt = time.perf_counter() - t_call
             except BudgetExhausted as e:
                 self.budget.release(reservation)

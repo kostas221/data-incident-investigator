@@ -29,6 +29,13 @@ TOOL_SPECS = [
             "periods": {"type": "array", "items": {"type": "string", "format": "date"}}}},
     },
     {
+        "name": "check_raw_load",
+        "description": "Does raw.orders (before staging SQL) match the independent source control total? "
+                       "Directly isolates true ingestion load_loss from staging SQL bugs.",
+        "input_schema": {"type": "object", "properties": {
+            "periods": {"type": "array", "items": {"type": "string", "format": "date"}}}},
+    },
+    {
         "name": "inspect_staging",
         "description": "Does main.stg_orders match raw.orders under the authoritative metric definition "
                        "(completed only, net = gross - refund, Europe/Athens date)? Separates staging SQL "
@@ -119,6 +126,11 @@ class Toolbox:
     def check_source_totals(self, periods: list[str] | None = None) -> dict:
         evs = [self.inv.source_totals(p) for p in self._periods(periods)]
         return _wrap("check_source_totals", evs, {
+            e.period: {**e.result, "evidence_id": e.evidence_id, "status": e.status} for e in evs})
+
+    def check_raw_load(self, periods: list[str] | None = None) -> dict:
+        evs = [self.inv.raw_load_totals(p) for p in self._periods(periods)]
+        return _wrap("check_raw_load", evs, {
             e.period: {**e.result, "evidence_id": e.evidence_id, "status": e.status} for e in evs})
 
     def inspect_staging(self, periods: list[str] | None = None) -> dict:

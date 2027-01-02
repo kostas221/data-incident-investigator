@@ -24,6 +24,7 @@ def case_a(built):
     with Investigation(cases / "case_001") as inv:
         ids = {
             "st": [inv.source_totals(p).evidence_id for p in (BASE, CUR)],
+            "rl": [inv.raw_load_totals(p).evidence_id for p in (BASE, CUR)],
             "stages": [inv.stage_totals(p).evidence_id for p in (BASE, CUR)],
             "diff_int": [inv.model_diff(INT).evidence_id],
             "diff_fct": [inv.model_diff(FCT).evidence_id],
@@ -221,7 +222,7 @@ def test_rejects_a_ruled_out_cause_submitted_as_a_zero_claim(case_a):
     """Source and load agree, so load_loss is ruled out; claiming it as a cause of EUR 0 is rejected."""
     inv, ids = case_a
     ev = judge(inv, Claim("pipeline_join_change", INT, None, ids["diff_int"] + ids["vc_int"]),
-               Claim("load_loss", "loaded", None, ids["st"]))
+               Claim("load_loss", "loaded", None, ids["rl"]))
     assert [v.accepted for v in ev.verdicts] == [True, False]
     assert "explains 0" in ev.verdicts[1].reasons[0]
     assert ev.status == "fully_explained"
